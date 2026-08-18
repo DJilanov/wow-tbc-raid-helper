@@ -1,0 +1,123 @@
+local ADDON_NAME, ns = ...
+local Addon = TbcRaidCoach
+
+Addon:RegisterEncounter({
+    id = "lurker_below",
+    name = "The Lurker Below",
+    raidId = "serpentshrine_cavern",
+    raidName = "Serpentshrine Cavern",
+    npcIds = { 21217, 21865, 21873 },
+    aliases = { "lurker", "lurkerbelow" },
+    icon = "Interface\\Icons\\Spell_Frost_SummonWaterElemental",
+    summary = {
+        "Spout is lethal if you stay in its path.",
+        "Whirl knocks nearby players and punishes greedy uptime.",
+        "Submerge adds must be picked up and killed cleanly.",
+    },
+    stages = {
+        { id = "surface", name = "Surface", shortName = "Surface", portraitNpcId = 21217, actorIds = { "lurker" }, summary = "Handle Spout and Whirl while keeping stable platform positions." },
+        { id = "submerge", name = "Submerge", shortName = "Adds", portraitNpcId = 21873, actorIds = { "ambusher", "guardian" }, summary = "Kill ambushers and guardians, then reset before Lurker returns." },
+    },
+    actors = {
+        { id = "lurker", name = "The Lurker Below", shortName = "Lurker", npcId = 21217, portraitNpcId = 21217, summary = "Main boss. Surface phase is about Spout pathing and Whirl spacing." },
+        { id = "ambusher", name = "Coilfang Ambusher", shortName = "Ambusher", npcId = 21865, portraitNpcId = 21865, summary = "Submerge add. Ranged platforms need fast target swaps and control." },
+        { id = "guardian", name = "Coilfang Guardian", shortName = "Guardian", npcId = 21873, portraitNpcId = 21873, summary = "Submerge add. Tanks pick these up while the raid clears platform Ambushers." },
+    },
+    roles = {
+        tank = {
+            "Keep Lurker positioned and be ready for guardians during submerge.",
+        },
+        healer = {
+            "Heal Whirl damage only after you are clear of Spout.",
+            "Track add tanks during submerge.",
+        },
+        melee = {
+            "Leave melee before Whirl and never chase through Spout.",
+        },
+        ranged = {
+            "Watch the water and platform edge; move early for Spout.",
+        },
+        special = {
+            "Assign add pickup sides and platform coverage before pull.",
+        },
+    },
+    consumables = { "healthstone", "super_healing_potion" },
+    strategyProfiles = { "default", "conservative" },
+    metadata = Addon:BuildMetadata("DBM-Raids-BC Serpentshrine/TheLurkerBelow.lua spell triggers", true),
+    timeline = {
+        { role = "all", seconds = 37, text = "Spout movement check" },
+        { role = "melee", seconds = 15, text = "Whirl soon" },
+        { role = "special", seconds = 90, text = "Submerge add pickup" },
+    },
+    abilities = {
+        {
+            id = "spout",
+            name = "Spout",
+            actorId = "lurker",
+            stageIds = { "surface" },
+            spellIds = { 37433 },
+            priority = "personal_lethal",
+            duration = 8,
+            normalText = "Spout - move out of beam",
+            expertText = "Spout",
+            newPlayerText = "Spout is active. Move around Lurker and stay out of the water beam path until it ends.",
+            deathExplanation = "You were hit by Spout or moved too late to clear the beam.",
+            testAliases = { "spout", "beam" },
+        },
+        {
+            id = "whirl",
+            name = "Whirl",
+            actorId = "lurker",
+            stageIds = { "surface" },
+            spellIds = { 37363, 37660 },
+            priority = "role_warning",
+            duration = 5,
+            normalText = "Whirl - give space",
+            expertText = "Whirl",
+            newPlayerText = "Whirl is happening. Move away from Lurker and do not greed casts or melee swings.",
+            roleText = {
+                melee = "Back out for Whirl now.",
+                healer = "Whirl damage incoming. Heal after your own movement is safe.",
+            },
+            deathExplanation = "Whirl damage or knockback caught you too close to the boss.",
+            testAliases = { "whirl" },
+        },
+        {
+            id = "submerge",
+            name = "Submerge",
+            actorIds = { "ambusher", "guardian" },
+            stageIds = { "submerge" },
+            spellIds = { 28819 },
+            priority = "assigned_due",
+            duration = 8,
+            normalText = "Submerge - kill adds",
+            expertText = "Adds",
+            newPlayerText = "Lurker submerged. Kill assigned adds and return to your platform before he emerges.",
+            roleText = {
+                tank = "Pick up your assigned submerge add.",
+                ranged = "Swap to ambushers and guardians immediately.",
+            },
+            deathExplanation = "Submerge adds were not controlled before Lurker returned.",
+            testAliases = { "submerge", "adds" },
+        },
+        {
+            id = "geyser",
+            name = "Geyser",
+            actorId = "lurker",
+            stageIds = { "surface" },
+            spellIds = { 37478 },
+            priority = "personal_danger",
+            duration = 4,
+            normalText = "Geyser - recover position",
+            expertText = "Geyser",
+            newPlayerText = "Geyser hit the area. Recover your position without drifting into Spout or Whirl danger.",
+            roleText = {
+                healer = "Stabilize Geyser damage after your movement is safe.",
+                ranged = "Hold platform discipline after Geyser knock or damage.",
+            },
+            impact = "Water burst pressure that can combine with poor platform positioning.",
+            deathExplanation = "Geyser damage or displacement chained into Spout, Whirl, or water danger.",
+            testAliases = { "geyser" },
+        },
+    },
+})

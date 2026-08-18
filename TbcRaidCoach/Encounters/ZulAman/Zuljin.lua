@@ -1,0 +1,131 @@
+local ADDON_NAME, ns = ...
+local Addon = TbcRaidCoach
+
+Addon:RegisterEncounter({
+    id = "zuljin",
+    name = "Zul'jin",
+    raidId = "zulaman",
+    raidName = "Zul'Aman",
+    npcIds = { 23863 },
+    aliases = { "zul_jin", "final_za" },
+    icon = "Interface\\Icons\\Ability_Hunter_SwiftStrike",
+    summary = {
+        "Each phase changes the personal survival rule.",
+        "Creeping Paralysis must be dispelled before it stuns the raid.",
+        "Claw Rage, Whirlwind, and Flame Whirl punish players who fail to spread or stop movement/casts.",
+    },
+    phases = {
+        { id = 1, name = "Troll", summary = "Handle Grievous Throw and settle into clean spread." },
+        { id = 2, name = "Bear", summary = "Dispel Creeping Paralysis before the stun lands." },
+        { id = 3, name = "Eagle", summary = "Stop reckless casting and move safely through storm pressure." },
+        { id = 4, name = "Lynx", summary = "Spread for Claw Rage and stabilize the target quickly." },
+        { id = 5, name = "Dragonhawk", summary = "Respect Flame Whirl and avoid adding fire damage during the burn." },
+    },
+    roles = {
+        tank = {
+            "Keep the boss stable through phase changes and call if rage damage spikes.",
+        },
+        healer = {
+            "Dispel Creeping Paralysis before the stun and cover Claw Rage targets.",
+        },
+        melee = {
+            "Move out during Whirlwind and be ready to spread during Lynx phase.",
+        },
+        ranged = {
+            "Avoid unnecessary casting during Eagle danger and spread for Lynx/Dragonhawk pressure.",
+        },
+        special = {
+            "Assign paralysis dispel coverage and remind the raid of the current phase rule.",
+        },
+    },
+    consumables = { "healthstone", "super_healing_potion", "major_fire_protection_potion" },
+    strategyProfiles = { "default", "conservative" },
+    metadata = Addon:BuildMetadata("DBM-Raids-BC ZulAmanLegacy/Zuljin.lua spell triggers", true),
+    timeline = {
+        { role = "healer", seconds = 22, text = "Paralysis dispel soon after bear phase starts" },
+        { role = "melee", seconds = 18, text = "Whirlwind movement watch" },
+        { role = "ranged", seconds = 20, text = "Claw Rage spread watch" },
+    },
+    abilities = {
+        {
+            id = "grievous_throw",
+            name = "Grievous Throw",
+            spellIds = { 43093 },
+            priority = "personal_danger",
+            duration = 10,
+            normalText = "Grievous Throw - stabilize",
+            expertText = "Throw",
+            newPlayerText = "Grievous Throw is on you. Avoid extra damage and let healers stabilize you.",
+            roleText = {
+                healer = "Keep Grievous Throw targets stable until the bleed pressure is safe.",
+            },
+            deathExplanation = "Grievous Throw pressure overlapped with avoidable damage.",
+            testAliases = { "throw", "grievous" },
+        },
+        {
+            id = "whirlwind",
+            name = "Whirlwind",
+            spellIds = { 17207 },
+            priority = "personal_lethal",
+            duration = 5,
+            normalText = "Whirlwind - move out",
+            expertText = "Whirl",
+            newPlayerText = "Whirlwind is active. Move away immediately, especially as melee.",
+            roleText = {
+                melee = "Leave melee range until Whirlwind ends.",
+                healer = "Watch melee who are slow to move.",
+            },
+            deathExplanation = "Whirlwind killed players who stayed too close.",
+            testAliases = { "whirl", "whirlwind" },
+        },
+        {
+            id = "creeping_paralysis",
+            name = "Creeping Paralysis",
+            spellIds = { 43095 },
+            priority = "assigned_due",
+            duration = 6,
+            assignmentType = "dispel",
+            normalText = "Paralysis - dispel now",
+            expertText = "Dispel",
+            newPlayerText = "Creeping Paralysis is active. Dispellers remove it before the raid is stunned.",
+            roleText = {
+                healer = "Dispel Creeping Paralysis before it stuns the raid.",
+                special = "Call missed dispels immediately.",
+            },
+            deathExplanation = "Creeping Paralysis stunned players during follow-up damage.",
+            testAliases = { "paralysis", "dispel", "creeping" },
+        },
+        {
+            id = "claw_rage",
+            name = "Claw Rage",
+            spellIds = { 43150 },
+            priority = "personal_danger",
+            duration = 8,
+            normalText = "Claw Rage - spread and heal",
+            expertText = "Claw",
+            newPlayerText = "Claw Rage is active. Keep spread and stabilize the target quickly.",
+            roleText = {
+                healer = "Focus the Claw Rage target and avoid standing in stacked damage.",
+                ranged = "Stay spread so Claw Rage does not chain into raid movement.",
+            },
+            deathExplanation = "Claw Rage target was not stabilized or the raid stayed too clumped.",
+            testAliases = { "claw", "rage", "lynx" },
+        },
+        {
+            id = "flame_whirl",
+            name = "Flame Whirl",
+            spellIds = { 43213 },
+            priority = "personal_danger",
+            duration = 8,
+            normalText = "Flame Whirl - avoid extra damage",
+            expertText = "Flame",
+            newPlayerText = "Flame Whirl is active. Avoid extra fire damage and use survival tools if low.",
+            roleText = {
+                healer = "Prepare raid healing for Flame Whirl.",
+                ranged = "Do not stack extra damage during Flame Whirl.",
+            },
+            deathExplanation = "Flame Whirl overlapped with avoidable fire damage.",
+            testAliases = { "flame", "dragonhawk" },
+        },
+    },
+})
