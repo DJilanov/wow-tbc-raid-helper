@@ -105,9 +105,15 @@ local function refreshToggleSideEffect(key)
     elseif key == "liveRecorder" and Addon.SetLiveRecorderEnabled then
         Addon:SetLiveRecorderEnabled(Addon:GetSetting(key) == true)
     elseif key == "showEncounterTimerBars" then
-        if Addon:GetSetting(key) and Addon.CreateEncounterTimerBars then
-            Addon:CreateEncounterTimerBars()
-            Addon:RefreshEncounterTimerBars()
+        if Addon:GetSetting(key) then
+            if Addon.ShowEncounterTimerBars then
+                Addon:ShowEncounterTimerBars(true)
+            elseif Addon.CreateEncounterTimerBars then
+                Addon:CreateEncounterTimerBars()
+                Addon:RefreshEncounterTimerBars()
+            end
+        elseif Addon.HideEncounterTimerBars then
+            Addon:HideEncounterTimerBars()
         elseif Addon.EncounterTimerBars then
             Addon.EncounterTimerBars:Hide()
             if Addon.EncounterTimerEmphasisBars then

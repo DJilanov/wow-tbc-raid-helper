@@ -7,6 +7,7 @@ Addon:RegisterEncounter({
     raidId = "serpentshrine_cavern",
     raidName = "Serpentshrine Cavern",
     npcIds = { 21214, 21965, 21966, 21964, 22091, 22104, 22119, 22120 },
+    killNpcIds = { 21214 },
     aliases = { "fathomlord", "karathress", "flk", "fathom_lord" },
     icon = "Interface\\Icons\\Spell_Frost_WizardMark",
     summary = {
@@ -177,6 +178,7 @@ Addon:RegisterEncounter({
             actorId = "spitfire_totem",
             stageIds = { "guards", "inherited" },
             spellIds = { 38236 },
+            timerLearning = false,
             priority = "assigned_due",
             duration = 60,
             normalText = "Kill Spitfire Totem",

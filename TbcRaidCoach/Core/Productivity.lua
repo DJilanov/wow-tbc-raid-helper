@@ -298,6 +298,8 @@ function Addon:GetRouteDescriptor(routeId, params)
     elseif routeId == "tools.trashroute" then
         local raid = self.raids and self.raids[params.raidId]
         return raid and (raid.name .. " Trash") or "Trash Route Coach", "Trash notes, CC reminders, kill priority, patrol warnings, and route discipline."
+    elseif routeId == "tools.trashfarm" then
+        return "Trash Farm", "BT trash-farm SR lockouts, fair run spread, marks, Heart HR split, and ideal comp."
     elseif routeId == "tools.pulldiscipline" then
         return "Pull Discipline", "Break timer, pull gaps, time lost between bosses, and pacing history."
     elseif routeId == "tools.strategyapproval" then

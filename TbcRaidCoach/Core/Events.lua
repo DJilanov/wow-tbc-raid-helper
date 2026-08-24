@@ -4,6 +4,8 @@ local Addon = TbcRaidCoach
 local frame = CreateFrame("Frame", "TbcRaidCoachEventFrame")
 Addon.eventFrame = frame
 
+local LURKER_EMERGE_SECONDS = 62
+
 local function initializeAddon()
     if Addon.loaded then
         return
@@ -19,6 +21,7 @@ local function initializeAddon()
     frame:RegisterEvent("PLAYER_TARGET_CHANGED")
     frame:RegisterEvent("UPDATE_MOUSEOVER_UNIT")
     frame:RegisterEvent("COMBAT_LOG_EVENT_UNFILTERED")
+    frame:RegisterEvent("UNIT_SPELLCAST_SUCCEEDED")
     frame:RegisterEvent("CHAT_MSG_MONSTER_YELL")
     frame:RegisterEvent("CHAT_MSG_MONSTER_EMOTE")
     frame:RegisterEvent("CHAT_MSG_RAID_BOSS_EMOTE")
@@ -57,6 +60,89 @@ local function handleCombatLog()
         return
     end
     Addon:HandleCombatLogEvent(CombatLogGetCurrentEventInfo())
+end
+
+local function scheduleLurkerSurfacePhase()
+    if not C_Timer or not C_Timer.After then
+        return
+    end
+    C_Timer.After(LURKER_EMERGE_SECONDS, function()
+        local encounter = Addon.GetActiveEncounter and Addon:GetActiveEncounter() or nil
+        if not encounter or encounter.id ~= "lurker_below" then
+            return
+        end
+        if Addon.GetEncounterPhase and Addon:GetEncounterPhase() ~= "submerge" then
+            return
+        end
+        if Addon.ApplyEncounterPhase then
+            Addon:ApplyEncounterPhase(encounter, "surface", "Lurker emerge timer")
+        end
+    end)
+end
+
+local function handleUnitSpellcastSucceeded(unit, _, spellId)
+    spellId = tonumber(spellId)
+    if not spellId or type(unit) ~= "string" or not unit:match("^boss%d+$") then
+        return false
+    end
+
+    local encounter = Addon.GetActiveEncounter and Addon:GetActiveEncounter() or nil
+    if not encounter and Addon.FindEncounterByUnit then
+        encounter = Addon:FindEncounterByUnit(unit)
+        if encounter and Addon.SetActiveEncounter then
+            Addon:SetActiveEncounter(encounter.id)
+        end
+    end
+    if not encounter then
+        return false
+    end
+
+    if encounter.id == "lurker_below" and spellId == 28819 then
+        if Addon.ApplyEncounterPhase then
+            Addon:ApplyEncounterPhase(encounter, "submerge", "Lurker submerge visual")
+            scheduleLurkerSurfacePhase()
+        end
+        return true
+    elseif encounter.id == "lurker_below" and spellId == 37660 then
+        if Addon.ProcessEncounterTimerTrigger then
+            Addon:ProcessEncounterTimerTrigger(encounter, {
+                kind = "combat",
+                subevent = "UNIT_SPELLCAST_SUCCEEDED",
+                spellId = spellId,
+                sourceName = encounter.name,
+            })
+        end
+        return true
+    end
+
+    local handled = false
+    local event = {
+        subevent = "UNIT_SPELLCAST_SUCCEEDED",
+        spellId = spellId,
+        sourceName = UnitName and UnitName(unit) or encounter.name,
+    }
+    local ability
+    if Addon.FindEncounterByAbility then
+        local foundEncounter, foundAbility = Addon:FindEncounterByAbility(spellId)
+        if foundEncounter and foundEncounter.id == encounter.id then
+            ability = foundAbility
+        end
+    end
+    if Addon.UpdatePhaseFromCombatLog then
+        handled = Addon:UpdatePhaseFromCombatLog(encounter, ability, event) or handled
+    end
+    if ability and Addon.RecordEncounterTimerDrift then
+        Addon:RecordEncounterTimerDrift(encounter, ability, event)
+    end
+    if Addon.ProcessEncounterTimerTrigger then
+        handled = (Addon:ProcessEncounterTimerTrigger(encounter, {
+            kind = "combat",
+            subevent = "UNIT_SPELLCAST_SUCCEEDED",
+            spellId = spellId,
+            sourceName = event.sourceName,
+        }) or 0) > 0 or handled
+    end
+    return handled
 end
 
 frame:SetScript("OnEvent", function(self, event, ...)
@@ -114,6 +200,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
             Addon:CreateEncounterTimerBars()
             Addon:RefreshEncounterTimerBars()
         end
+        if Addon.RefreshEncounterTimerRestoreButton then
+            Addon:RefreshEncounterTimerRestoreButton()
+        end
         if Addon.CreateRaidLeadTimelineOverlay and Addon:GetSetting("showRaidLeadTimelineOverlay") then
             Addon:CreateRaidLeadTimelineOverlay()
             Addon:RefreshRaidLeadTimelineOverlay()
@@ -124,6 +213,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if Addon.CreateHealerManaPanel and Addon:GetSetting("showHealerManaPanel") then
             Addon:CreateHealerManaPanel()
             Addon:RefreshHealerManaPanel()
+        end
+        if Addon.RefreshHealerManaRestoreButton then
+            Addon:RefreshHealerManaRestoreButton()
         end
         if Addon.CreateDataBroker then
             Addon:CreateDataBroker()
@@ -191,6 +283,11 @@ frame:SetScript("OnEvent", function(self, event, ...)
 
     if event == "COMBAT_LOG_EVENT_UNFILTERED" then
         handleCombatLog()
+        return
+    end
+
+    if event == "UNIT_SPELLCAST_SUCCEEDED" then
+        handleUnitSpellcastSucceeded(...)
         return
     end
 
@@ -381,12 +478,12 @@ frame:SetScript("OnEvent", function(self, event, ...)
         if Addon.EndHealerMonitorPull then
             Addon:EndHealerMonitorPull()
         end
+        if Addon.ClearEncounterTimers then
+            Addon:ClearEncounterTimers(encounter)
+        end
         if success == 1 then
             if Addon.RecordRaidMemoryBossKill then
                 Addon:RecordRaidMemoryBossKill(encounter, encounterName)
-            end
-            if Addon.ClearEncounterTimers then
-                Addon:ClearEncounterTimers(encounter)
             end
             Addon:ClearActiveEncounter()
             if Addon.RefreshContextDock then
@@ -403,9 +500,6 @@ frame:SetScript("OnEvent", function(self, event, ...)
             end
         elseif Addon:GetSetting("wipeCoach") and Addon.ShowWipeCoach then
             Addon:ShowWipeCoach()
-            if Addon.ClearEncounterTimers then
-                Addon:ClearEncounterTimers(encounter)
-            end
             if Addon.RefreshContextDock then
                 Addon:RefreshContextDock()
             end
@@ -419,6 +513,20 @@ frame:SetScript("OnEvent", function(self, event, ...)
                 Addon:RefreshHealerManaPanel()
             end
             Addon:ClearActiveEncounter()
+        else
+            Addon:ClearActiveEncounter()
+            if Addon.RefreshContextDock then
+                Addon:RefreshContextDock()
+            end
+            if Addon.RefreshLiveTimelineBar then
+                Addon:RefreshLiveTimelineBar()
+            end
+            if Addon.RefreshRaidLeadTimelineOverlay then
+                Addon:RefreshRaidLeadTimelineOverlay()
+            end
+            if Addon.RefreshHealerManaPanel then
+                Addon:RefreshHealerManaPanel()
+            end
         end
         return
     end
@@ -429,21 +537,33 @@ frame:SetScript("OnEvent", function(self, event, ...)
     end
 
     if event == "CHAT_MSG_LOOT" then
+        local message = ...
+        local entry
         if Addon.RecordLootFromChat then
-            local changed, entry = Addon:RecordLootFromChat(...)
+            local changed
+            changed, entry = Addon:RecordLootFromChat(...)
             if changed and Addon.EvaluateLootNotification then
                 Addon:EvaluateLootNotification(entry)
             end
+        end
+        if Addon.RecordTrashFarmLootChat then
+            Addon:RecordTrashFarmLootChat(message, entry)
         end
         return
     end
 
     if event == "CHAT_MSG_RAID" or event == "CHAT_MSG_RAID_WARNING" then
+        local message = ...
+        local entry
         if Addon.RecordLootFromChat then
-            local changed, entry = Addon:RecordLootFromChat(...)
+            local changed
+            changed, entry = Addon:RecordLootFromChat(...)
             if changed and Addon.EvaluateLootNotification then
                 Addon:EvaluateLootNotification(entry)
             end
+        end
+        if Addon.RecordTrashFarmLootChat then
+            Addon:RecordTrashFarmLootChat(message, entry)
         end
         return
     end
@@ -461,6 +581,9 @@ frame:SetScript("OnEvent", function(self, event, ...)
         end
         if Addon.ScanHealerMonitorRoster then
             Addon:ScanHealerMonitorRoster(true)
+        end
+        if Addon.GetActiveTrashFarmSession and Addon.ScanTrashFarmRoster and Addon:GetActiveTrashFarmSession() then
+            Addon:ScanTrashFarmRoster("roster update")
         end
         if Addon.RefreshContextDock then
             Addon:RefreshContextDock()

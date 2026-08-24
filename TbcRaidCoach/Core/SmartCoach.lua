@@ -46,12 +46,93 @@ local function isPlayerDeath(destGUID, destFlags)
     return hasCombatLogFlag(destFlags, COMBATLOG_OBJECT_TYPE_PLAYER)
 end
 
+local function listContainsNumber(list, value)
+    value = tonumber(value)
+    if type(list) ~= "table" or not value then
+        return false
+    end
+    for _, item in ipairs(list) do
+        if tonumber(item) == value then
+            return true
+        end
+    end
+    return false
+end
+
+local function normalizedName(name)
+    name = tostring(name or ""):lower()
+    name = name:gsub("%s+", " ")
+    name = name:gsub("^%s+", "")
+    name = name:gsub("%s+$", "")
+    return name
+end
+
+local function isActiveEncounterBossDeath(encounter, destGUID, destName)
+    if not encounter then
+        return false
+    end
+
+    local utils = Addon and Addon.Utils
+    local destNpcId = utils and utils.GetNpcIdFromGUID and utils.GetNpcIdFromGUID(destGUID) or nil
+    if encounter.killNpcIds and listContainsNumber(encounter.killNpcIds, destNpcId) then
+        return true
+    end
+
+    if destName and encounter.name and normalizedName(destName) == normalizedName(encounter.name) then
+        return true
+    end
+
+    if not encounter.killNpcIds and #(encounter.npcIds or {}) == 1 and listContainsNumber(encounter.npcIds, destNpcId) then
+        return true
+    end
+
+    return false
+end
+
+local function clearLiveEncounterSurfaces(addon, encounter)
+    addon.currentAlert = nil
+    if addon.ClearEncounterTimers then
+        addon:ClearEncounterTimers(encounter)
+    end
+    if addon.EndHealerMonitorPull then
+        addon:EndHealerMonitorPull()
+    end
+    if addon.ClearActiveEncounter then
+        addon:ClearActiveEncounter()
+    end
+    if addon.RefreshContextDock then
+        addon:RefreshContextDock()
+    end
+    if addon.RefreshLiveTimelineBar then
+        addon:RefreshLiveTimelineBar()
+    end
+    if addon.RefreshRaidLeadTimelineOverlay then
+        addon:RefreshRaidLeadTimelineOverlay()
+    end
+    if addon.RefreshEncounterTimerBars then
+        addon:RefreshEncounterTimerBars()
+    end
+    if addon.RefreshHealerManaPanel then
+        addon:RefreshHealerManaPanel()
+    end
+end
+
 local function formatSeconds(seconds)
     seconds = tonumber(seconds or 0) or 0
     if seconds <= 0 then
         return "ready"
     end
     return string.format("%.0fs", seconds)
+end
+
+local function shouldSuppressStandaloneOverlay(addon, alert)
+    if not alert then
+        return false
+    end
+    if alert.suppressAlertOverlay then
+        return true
+    end
+    return alert.reason == "timer_countdown" and addon.GetSetting and addon:GetSetting("showEncounterTimerBars") ~= false
 end
 
 local function getRoleText(ability, context)
@@ -228,7 +309,16 @@ function Addon:SubmitAlert(alert)
         self:RecordMechanicSeen(alert.encounterId, alert.abilityId)
     end
 
-    if self.ShowAlertOverlay then
+    local shownInTimerPanel = self.ShowEncounterTimerWarning and self:ShowEncounterTimerWarning(alert) == true
+    local suppressStandaloneOverlay = shouldSuppressStandaloneOverlay(self, alert)
+    if suppressStandaloneOverlay then
+        if self.currentAlert == alert then
+            self.currentAlert = nil
+        end
+        if self.HideAlertOverlay then
+            self:HideAlertOverlay()
+        end
+    elseif not shownInTimerPanel and self.ShowAlertOverlay then
         self:ShowAlertOverlay(alert)
     end
 
@@ -378,7 +468,16 @@ function Addon:HandleCombatLogEvent(timestamp, subevent, hideCaster, sourceGUID,
         extraSpellSchool = extraSpellSchool,
         auraType = auraType,
         amount = amount,
+        overhealing = overhealing,
+        resisted = resisted,
+        blocked = blocked,
+        absorbed = absorbed,
+        critical = critical,
+        glancing = glancing,
+        crushing = crushing,
         environmentalType = environmentalType,
+        damageEvent = damageEvent,
+        healEvent = healEvent,
         affectsPlayer = affectsPlayer,
     }
 
@@ -403,6 +502,20 @@ function Addon:HandleCombatLogEvent(timestamp, subevent, hideCaster, sourceGUID,
             if phaseChanged and self.ShowMinimalCombatStatus then
                 self:ShowMinimalCombatStatus(activeEncounter)
             end
+        end
+        if activeEncounter and isActiveEncounterBossDeath(activeEncounter, destGUID, destName) then
+            clearLiveEncounterSurfaces(self, activeEncounter)
+            return
+        end
+        if activeEncounter and self.ProcessEncounterTimerTrigger then
+            local utils = self.Utils or Addon.Utils
+            local npcId = utils and utils.GetNpcIdFromGUID and utils.GetNpcIdFromGUID(destGUID) or nil
+            self:ProcessEncounterTimerTrigger(activeEncounter, {
+                kind = "combat",
+                subevent = subevent,
+                npcId = npcId,
+                destName = destName,
+            })
         end
         if not isPlayerDeath(destGUID, destFlags) then
             return

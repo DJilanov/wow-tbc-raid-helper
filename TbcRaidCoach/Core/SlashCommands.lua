@@ -131,6 +131,7 @@ local function printHelp()
     Addon:Print("/coach deathchain <player> - Open death chain analyzer")
     Addon:Print("/coach cooldowns <boss> - Open cooldown ledger")
     Addon:Print("/coach trashroute <raid> - Open trash route coach")
+    Addon:Print("/coach trashfarm <start|run|sr|award|mark|heart|export> - Track BT trash-farm SRs and resources")
     Addon:Print("/coach pulldiscipline <break|endbreak> <note> - Open pull discipline")
     Addon:Print("/coach strategyapproval <raid> - Open or approve strategy snapshot")
     Addon:Print("/coach signupforecast <raid> <names/classes> - Save/open signup forecast")
@@ -888,14 +889,30 @@ function Addon:HandleSlash(message)
     elseif cmd == "healers" or cmd == "healermana" or cmd == "manapanel" then
         local action = tostring(words[2] or "open"):lower()
         if action == "on" or action == "show" then
-            self:SetSetting("showHealerManaPanel", true)
-            if self.CreateHealerManaPanel then self:CreateHealerManaPanel() end
-            if self.RefreshHealerManaPanel then self:RefreshHealerManaPanel() end
+            if self.ShowHealerManaPanel then
+                self:ShowHealerManaPanel(true)
+            else
+                self:SetSetting("showHealerManaPanel", true)
+                if self.CreateHealerManaPanel then self:CreateHealerManaPanel() end
+                if self.RefreshHealerManaPanel then self:RefreshHealerManaPanel() end
+            end
             self:Print("Healer mana panel shown.")
         elseif action == "off" or action == "hide" then
-            self:SetSetting("showHealerManaPanel", false)
-            if self.HealerManaPanel then self.HealerManaPanel:Hide() end
+            if self.HideHealerManaPanel then
+                self:HideHealerManaPanel()
+            else
+                self:SetSetting("showHealerManaPanel", false)
+                if self.HealerManaPanel then self.HealerManaPanel:Hide() end
+            end
             self:Print("Healer mana panel hidden.")
+        elseif action == "dps" or action == "damage" then
+            if self.SetHealerManaPanelMode then self:SetHealerManaPanelMode("dps") end
+            if self.ShowHealerManaPanel then self:ShowHealerManaPanel(true) end
+            self:Print("Live panel set to DPS mode.")
+        elseif action == "heal" or action == "healer" or action == "mana" then
+            if self.SetHealerManaPanelMode then self:SetHealerManaPanelMode("healers") end
+            if self.ShowHealerManaPanel then self:ShowHealerManaPanel(true) end
+            self:Print("Live panel set to healer mode.")
         elseif action == "alerts" then
             local enabled = tostring(words[3] or ""):lower()
             if enabled == "on" then
@@ -1319,6 +1336,74 @@ function Addon:HandleSlash(message)
             end
             self:NavigateToRoute("tools.cooldowns", encounter and { encounterId = encounter.id } or nil)
         end
+    elseif cmd == "trashfarm" or cmd == "btfarm" then
+        local subcmd = tostring(words[2] or "open"):lower()
+        local function itemAndCount(startIndex)
+            local endIndex = #words
+            local count = tonumber(words[endIndex])
+            if count and endIndex > startIndex then
+                endIndex = endIndex - 1
+            else
+                count = nil
+            end
+            return joinWords(words, startIndex, endIndex), count
+        end
+        if subcmd == "start" or subcmd == "begin" then
+            local ok, message = self:StartTrashFarm("bt_trash")
+            self:Print(message)
+        elseif subcmd == "scan" or subcmd == "refresh" then
+            local ok, message = self:ScanTrashFarmRoster("slash")
+            self:Print(message)
+        elseif subcmd == "run" or subcmd == "complete" or subcmd == "nextrun" then
+            local ok, message = self:CompleteTrashFarmRun()
+            self:Print(message)
+        elseif subcmd == "end" or subcmd == "stop" or subcmd == "finish" then
+            local ok, message = self:EndTrashFarm()
+            self:Print(message)
+        elseif subcmd == "sr" or subcmd == "reserve" or subcmd == "softreserve" then
+            local playerName = words[3]
+            local itemValue, count = itemAndCount(4)
+            local ok, message = self:SetTrashFarmReserve(playerName, itemValue, count)
+            self:Print(message)
+        elseif subcmd == "clearsr" or subcmd == "unreserve" or subcmd == "clearreserve" then
+            local playerName = words[3]
+            local itemValue = Utils.JoinFrom(words, 4)
+            local ok, message = self:ClearTrashFarmReserve(playerName, itemValue)
+            self:Print(message)
+        elseif subcmd == "award" or subcmd == "win" or subcmd == "loot" then
+            local playerName = words[3]
+            local itemValue = Utils.JoinFrom(words, 4)
+            local ok, message = self:RecordTrashFarmAward(itemValue, playerName, "manual", "slash")
+            self:Print(message)
+        elseif subcmd == "mark" or subcmd == "marks" then
+            local playerName = words[3]
+            local count = tonumber(words[4]) or 1
+            local ok, message = self:RecordTrashFarmMark(playerName, count, "slash")
+            self:Print(message)
+        elseif subcmd == "heart" or subcmd == "hearts" then
+            local bucket = tostring(words[3] or "auto"):lower()
+            local isBucket = bucket == "guild" or bucket == "hr" or bucket == "guildbank" or bucket == "raid" or bucket == "free" or bucket == "player" or bucket == "auto"
+            local playerName
+            local count
+            if isBucket then
+                if tonumber(words[4]) then
+                    count = tonumber(words[4])
+                else
+                    playerName = words[4]
+                    count = tonumber(words[5])
+                end
+            else
+                playerName = words[3]
+                bucket = "auto"
+                count = tonumber(words[4])
+            end
+            local ok, message = self:RecordTrashFarmHeart(bucket, playerName, count, "slash")
+            self:Print(message)
+        elseif subcmd == "export" or subcmd == "print" then
+            local ok, message = self:PrintTrashFarmExport()
+            self:Print(message)
+        end
+        self:NavigateToRoute("tools.trashfarm")
     elseif cmd == "trashroute" or cmd == "trash" or cmd == "routecoach" then
         local query = Utils.JoinFrom(words, 2)
         local raidId = query ~= "" and self:FindRaidByInstance(query) or (self.GetCurrentRaidId and self:GetCurrentRaidId() or nil)

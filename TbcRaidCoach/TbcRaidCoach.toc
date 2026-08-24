@@ -2,7 +2,7 @@
 ## Title: |cff68ccffDJ TBC Raid Assistant|r
 ## Notes: Personal TBC raid assistant for all TBC phase raids from Karazhan through Sunwell Plateau.
 ## Author: Dimitar Jilanov
-## Version: 1.49.9
+## Version: 1.50.0
 ## SavedVariables: TbcRaidCoachDB
 ## SavedVariablesPerCharacter: TbcRaidCoachCharDB
 ## OptionalDeps: LibDataBroker-1.1, LibDBIcon-1.0, Gargul
@@ -25,6 +25,7 @@ Core\WipeCoach.lua
 Core\PrePull.lua
 Core\EncounterInsights.lua
 Core\RaidMemory.lua
+Core\TrashFarm.lua
 Core\LootIntel.lua
 Core\Productivity.lua
 Core\Operations.lua

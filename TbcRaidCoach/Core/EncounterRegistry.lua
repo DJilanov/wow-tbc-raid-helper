@@ -452,6 +452,10 @@ function Addon:IsEncounterAllowedForAbilityEvent(encounter, event, ability)
     end
 
     local active = self.GetActiveEncounter and self:GetActiveEncounter() or nil
+    if ability and ability.requiresActiveEncounter and (not active or active.id ~= encounter.id) then
+        return false
+    end
+
     if active and active.id == encounter.id then
         if event and self:CombatEventHasNpc(event) then
             if ability and not self:CombatEventMatchesAbilityRequiredActors(encounter, ability, event) then

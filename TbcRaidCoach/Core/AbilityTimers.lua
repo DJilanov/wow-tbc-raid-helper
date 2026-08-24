@@ -116,6 +116,117 @@ local function readNumber(value)
     return number and tonumber(number) or nil
 end
 
+local function listHasValue(list, value)
+    if type(list) ~= "table" then
+        return false
+    end
+    if list[value] then
+        return true
+    end
+    for _, item in pairs(list) do
+        if item == value then
+            return true
+        end
+    end
+    return false
+end
+
+local function listHasNumber(list, value)
+    if type(list) ~= "table" then
+        return false
+    end
+    value = tonumber(value)
+    if not value then
+        return false
+    end
+    if list[value] then
+        return true
+    end
+    for _, item in pairs(list) do
+        if tonumber(item) == value then
+            return true
+        end
+    end
+    return false
+end
+
+local function occurrenceDedupeSeconds(ability)
+    local seconds = tonumber(ability and ability.timerDedupeSeconds)
+    if seconds and seconds > 0 then
+        return seconds
+    end
+    return DEDUPE_SECONDS
+end
+
+local function eventCanStartTimerOccurrence(ability, event)
+    if ability and ability.timerLearning == false then
+        return false
+    end
+    if not event or not TIMER_TRIGGER_EVENTS[event.subevent] then
+        return false
+    end
+    if ability and ability.timerSubevents and not listHasValue(ability.timerSubevents, event.subevent) then
+        return false
+    end
+    if ability and ability.timerSpellIds and not listHasNumber(ability.timerSpellIds, event.spellId) then
+        return false
+    end
+    return true
+end
+
+local function hasTimerLearningContract(ability)
+    if not ability then
+        return false
+    end
+    if ability.timerLearning == true then
+        return true
+    end
+    return ability.timerSpellIds ~= nil
+        or ability.timerSubevents ~= nil
+        or ability.timerIntervalMin ~= nil
+        or ability.timerIntervalMax ~= nil
+        or ability.timerDedupeSeconds ~= nil
+end
+
+local function intervalBounds(ability, expectedSeconds)
+    local minValue = tonumber(ability and ability.timerIntervalMin)
+    local maxValue = tonumber(ability and ability.timerIntervalMax)
+    expectedSeconds = tonumber(expectedSeconds)
+
+    if expectedSeconds then
+        minValue = minValue or math.max(MIN_INTERVAL_SECONDS, expectedSeconds * 0.55)
+        maxValue = maxValue or math.min(MAX_INTERVAL_SECONDS, expectedSeconds * 1.55)
+    end
+
+    return minValue or MIN_INTERVAL_SECONDS, maxValue or MAX_INTERVAL_SECONDS
+end
+
+local function intervalLooksUsable(ability, interval, expectedSeconds)
+    interval = tonumber(interval)
+    if not interval then
+        return false
+    end
+    local minValue, maxValue = intervalBounds(ability, expectedSeconds)
+    return interval >= minValue and interval <= maxValue
+end
+
+local function getIntervalStats(row, ability, expectedSeconds)
+    local total, minValue, maxValue, count = 0, nil, nil, 0
+    for _, interval in ipairs(row and row.intervals or {}) do
+        interval = tonumber(interval)
+        if intervalLooksUsable(ability, interval, expectedSeconds) then
+            total = total + interval
+            count = count + 1
+            minValue = minValue and math.min(minValue, interval) or interval
+            maxValue = maxValue and math.max(maxValue, interval) or interval
+        end
+    end
+    if count == 0 then
+        return nil, nil, nil, 0
+    end
+    return total / count, minValue, maxValue, count
+end
+
 local function ensureObservedTimerStore(addon)
     addon.profile = addon.profile or {}
     addon.profile.raidMemory = addon.profile.raidMemory or {}
@@ -211,9 +322,9 @@ recomputeIntervalStats = function(row)
     end
 end
 
-local function addInterval(row, interval)
+local function addInterval(row, interval, ability, expectedSeconds)
     interval = tonumber(interval)
-    if not interval or interval < MIN_INTERVAL_SECONDS or interval > MAX_INTERVAL_SECONDS then
+    if not intervalLooksUsable(ability, interval, expectedSeconds) then
         return false
     end
 
@@ -317,6 +428,17 @@ function Addon:RecordObservedAbilityTimerEvent(encounter, ability, event)
     end
     addEventEvidence(store, row, key, event, phase, fightSecond)
 
+    local expectedSeconds, expectedSource = self:GetAbilityExpectedTimerSeconds(ability)
+    row.expectedInterval = expectedSeconds or row.expectedInterval
+    row.expectedSource = expectedSource or row.expectedSource
+
+    if not eventCanStartTimerOccurrence(ability, event) then
+        return row
+    end
+    if not expectedSeconds and not hasTimerLearningContract(ability) then
+        return row
+    end
+
     local active = self.observedAbilityTimers[key] or {}
     self.observedAbilityTimers[key] = active
     active.encounterId = encounter.id
@@ -325,11 +447,7 @@ function Addon:RecordObservedAbilityTimerEvent(encounter, ability, event)
     active.lastEventAt = now
     active.lastSpellId = tonumber(event.spellId)
 
-    if not TIMER_TRIGGER_EVENTS[event.subevent] then
-        return row
-    end
-
-    if active.lastOccurrenceAt and (now - active.lastOccurrenceAt) < DEDUPE_SECONDS then
+    if active.lastOccurrenceAt and (now - active.lastOccurrenceAt) < occurrenceDedupeSeconds(ability) then
         active.lastEventAt = now
         return row
     end
@@ -338,7 +456,7 @@ function Addon:RecordObservedAbilityTimerEvent(encounter, ability, event)
     local previousOccurrenceAt = active.lastOccurrenceAt
     if previousOccurrenceAt then
         local interval = now - previousOccurrenceAt
-        addInterval(row, interval)
+        addInterval(row, interval, ability, expectedSeconds)
     else
         recomputeIntervalStats(row)
     end
@@ -346,16 +464,13 @@ function Addon:RecordObservedAbilityTimerEvent(encounter, ability, event)
     active.lastOccurrenceAt = now
     active.lastPhase = phase
 
-    local expectedSeconds, expectedSource = self:GetAbilityExpectedTimerSeconds(ability)
-    row.expectedInterval = expectedSeconds or row.expectedInterval
-    row.expectedSource = expectedSource or row.expectedSource
-
-    local learnedInterval = row.avgInterval or expectedSeconds
+    local learnedAverage, _, _, learnedSamples = getIntervalStats(row, ability, expectedSeconds)
+    local learnedInterval = learnedAverage or expectedSeconds
     if learnedInterval and learnedInterval >= MIN_INTERVAL_SECONDS then
         active.interval = learnedInterval
         active.nextCastAt = now + learnedInterval
-        active.source = row.avgInterval and "TRC observed" or "Guide timing"
-        active.confidence = (row.samples or 0) >= 3 and "high" or ((row.samples or 0) >= 1 and "learning" or "guide")
+        active.source = learnedAverage and "TRC observed" or "Guide timing"
+        active.confidence = learnedSamples >= 3 and "high" or (learnedSamples >= 1 and "learning" or "guide")
     end
 
     if self.RefreshLiveTimelineBar then
@@ -379,7 +494,12 @@ function Addon:GetObservedTimerForAbility(encounter, ability)
     local row = store and store.timers and store.timers[key] or nil
     local active = self.observedAbilityTimers and self.observedAbilityTimers[key] or nil
     local expectedSeconds, expectedSource = self:GetAbilityExpectedTimerSeconds(ability)
-    local interval = active and active.interval or (row and row.avgInterval) or expectedSeconds
+    local allowLearnedInterval = expectedSeconds or hasTimerLearningContract(ability)
+    local avgInterval, minInterval, maxInterval, samples = nil, nil, nil, 0
+    if allowLearnedInterval then
+        avgInterval, minInterval, maxInterval, samples = getIntervalStats(row, ability, expectedSeconds)
+    end
+    local interval = active and active.interval or avgInterval or expectedSeconds
     local now = currentTime()
     local remaining = active and active.nextCastAt and ((active.nextCastAt or now) - now) or nil
     if remaining and remaining < -1.5 then
@@ -399,17 +519,17 @@ function Addon:GetObservedTimerForAbility(encounter, ability)
         abilityName = ability.name,
         spellIds = ability.spellIds,
         interval = interval,
-        avgInterval = row and row.avgInterval or nil,
-        minInterval = row and row.minInterval or nil,
-        maxInterval = row and row.maxInterval or nil,
-        samples = row and row.samples or 0,
+        avgInterval = avgInterval,
+        minInterval = minInterval,
+        maxInterval = maxInterval,
+        samples = samples or 0,
         count = row and row.count or 0,
         expectedInterval = expectedSeconds,
         expectedSource = expectedSource,
         remaining = remaining,
         nextCastAt = active and active.nextCastAt or nil,
-        source = active and active.source or (row and row.avgInterval and "TRC observed" or (expectedSeconds and "Guide timing" or nil)),
-        confidence = active and active.confidence or ((row and (row.samples or 0) >= 3) and "high" or ((row and (row.samples or 0) >= 1) and "learning" or (expectedSeconds and "guide" or "logged"))),
+        source = active and active.source or (avgInterval and "TRC observed" or (expectedSeconds and "Guide timing" or nil)),
+        confidence = active and active.confidence or ((samples or 0) >= 3 and "high" or ((samples or 0) >= 1 and "learning" or (expectedSeconds and "guide" or "logged"))),
         lastSeenAt = row and row.lastSeenAt or nil,
         lastFightSecond = row and row.lastFightSecond or nil,
         lastPhase = row and row.lastPhase or nil,

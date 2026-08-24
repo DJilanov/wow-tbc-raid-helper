@@ -13,6 +13,13 @@ local function currentTime()
     return GetTime and GetTime() or now()
 end
 
+local function profilerNowMs()
+    if debugprofilestop then
+        return debugprofilestop()
+    end
+    return currentTime() * 1000
+end
+
 local function formatDate(timestamp)
     timestamp = tonumber(timestamp)
     if not timestamp then
@@ -38,6 +45,15 @@ local function formatDuration(seconds)
         return tostring(minutes) .. "m " .. tostring(secs) .. "s"
     end
     return tostring(secs) .. "s"
+end
+
+local function formatSignedDuration(seconds)
+    seconds = tonumber(seconds)
+    if not seconds then
+        return "unknown"
+    end
+    local sign = seconds > 0 and "+" or ""
+    return sign .. formatDuration(math.abs(seconds))
 end
 
 local function formatPercent(value)
@@ -263,6 +279,11 @@ local function ensureMemory(addon)
     memory.encounterTimerEvidence = memory.encounterTimerEvidence or { rows = {}, order = {} }
     memory.encounterTimerEvidence.rows = memory.encounterTimerEvidence.rows or {}
     memory.encounterTimerEvidence.order = memory.encounterTimerEvidence.order or {}
+    memory.encounterTimerDrift = memory.encounterTimerDrift or { rows = {}, order = {}, stats = {}, statOrder = {} }
+    memory.encounterTimerDrift.rows = memory.encounterTimerDrift.rows or {}
+    memory.encounterTimerDrift.order = memory.encounterTimerDrift.order or {}
+    memory.encounterTimerDrift.stats = memory.encounterTimerDrift.stats or {}
+    memory.encounterTimerDrift.statOrder = memory.encounterTimerDrift.statOrder or {}
     memory.customEncounterTimers = memory.customEncounterTimers or { definitions = {}, order = {}, history = {}, historyOrder = {} }
     memory.customEncounterTimers.definitions = memory.customEncounterTimers.definitions or {}
     memory.customEncounterTimers.order = memory.customEncounterTimers.order or {}
@@ -926,6 +947,7 @@ function Addon:GetCommandPaletteRows(query, limit)
         { "Death Chain Analyzer", "Explain deaths from recent damage, alert context, and pull aggregate.", "tools.deathchain", nil, nil, "danger", "death chain analyzer recent damage killed deaths avoidable last hits" },
         { "Cooldown Ledger", "Planned and detected raid cooldown usage by boss, player, target, and timing.", "tools.cooldowns", active and { encounterId = active.id } or nil, nil, "selected", "cooldown ledger bloodlust heroism shield wall innervate rebirth plan used" },
         { "Trash Route Coach", "Raid trash route notes, kill priorities, CC reminders, and wipe-point warnings.", "tools.trashroute", currentRaidId and { raidId = currentRaidId } or nil, nil, "expanded", "trash route coach pack cc kill priority patrol skips gauntlet" },
+        { "Trash Farm Tracker", "BT trash farm SR lockouts, fair run spread, marks, Heart HR split, and ideal comp.", "tools.trashfarm", nil, nil, "selected", "trash farm black temple sr soft reserve lockout mark illidari heart darkness ashtongue ring" },
         { "Pull Discipline", "Break timer, pull gaps, time lost between bosses, and pacing history.", "tools.pulldiscipline", nil, nil, "selected", "pull discipline break timer between pull gap downtime pacing delay" },
         { "Strategy Approval", "Approve current tactics and detect drift after assignment or note changes.", "tools.strategyapproval", currentRaidId and { raidId = currentRaidId } or nil, nil, "expanded", "strategy approval officer approved version diff tactic assignment notes" },
         { "Signup Forecast", "Paste signup names/classes to forecast roles, tags, and raid coverage.", "tools.signupforecast", currentRaidId and { raidId = currentRaidId } or nil, nil, "selected", "signup forecast sign up roster import attendance predict class role coverage" },
@@ -1379,7 +1401,7 @@ function Addon:GetBossModTimerIntelligenceRows(encounterOrId, limit)
         for _, timer in ipairs(self:GetEnrichedEncounterTimers(encounter, 8, { includeHidden = true }) or {}) do
             table.insert(rows, {
                 label = "Live: " .. tostring(timer.label or "Boss timer"),
-                detail = "in " .. formatDuration(timer.remaining) .. " / " .. tostring(timer.source or "TRC") .. " / confidence " .. tostring(timer.confidenceScore or 0) .. "% / risk " .. tostring(timer.riskScore or 0) .. " / owner " .. tostring(timer.ownerLabel or "raid lead") .. " / " .. tostring(timer.noiseLabel or "shown"),
+                detail = "in " .. formatDuration(timer.remaining) .. " / " .. tostring(timer.accuracyLabel or "Approx") .. " / " .. tostring(timer.source or "TRC") .. " / confidence " .. tostring(timer.confidenceScore or 0) .. "% / risk " .. tostring(timer.riskScore or 0) .. " / owner " .. tostring(timer.ownerLabel or "raid lead") .. " / " .. tostring(timer.noiseLabel or "shown"),
                 state = timer.riskState or timer.confidenceState or "expanded",
                 routeId = "tools.timelinebar",
                 params = { encounterId = encounter.id },
@@ -2850,6 +2872,65 @@ local function itemIconFor(itemId, itemLink)
     return texture or "Interface\\Icons\\INV_Misc_QuestionMark"
 end
 
+local function lootSourceMatchesEncounter(source, encounter)
+    if not source or not encounter or not source.encounterId then
+        return false
+    end
+    local sourceId = tostring(source.encounterId)
+    if sourceId == tostring(encounter.id) then
+        return true
+    end
+    for _, alias in ipairs(encounter.aliases or {}) do
+        if sourceId == tostring(alias) then
+            return true
+        end
+    end
+    return false
+end
+
+local function rebuildLootByEncounterId(addon)
+    if not addon.lootByItemId then
+        return nil
+    end
+    local byEncounter = {}
+    for itemId, intel in pairs(addon.lootByItemId or {}) do
+        for _, source in ipairs(intel.sources or {}) do
+            if source.encounterId then
+                local key = tostring(source.encounterId)
+                byEncounter[key] = byEncounter[key] or {}
+                table.insert(byEncounter[key], itemId)
+            end
+        end
+    end
+    addon.lootByEncounterId = byEncounter
+    return byEncounter
+end
+
+local function encounterLootItemIds(addon, encounter)
+    local byEncounter = addon.lootByEncounterId
+    if not byEncounter or not byEncounter[encounter.id] then
+        byEncounter = rebuildLootByEncounterId(addon)
+    end
+    if not byEncounter then
+        return nil
+    end
+
+    local ids, seen = {}, {}
+    local function addFromKey(key)
+        for _, itemId in ipairs(byEncounter[tostring(key)] or {}) do
+            if not seen[itemId] then
+                seen[itemId] = true
+                table.insert(ids, itemId)
+            end
+        end
+    end
+    addFromKey(encounter.id)
+    for _, alias in ipairs(encounter.aliases or {}) do
+        addFromKey(alias)
+    end
+    return ids
+end
+
 local function encounterRoute(encounter, section)
     return encounter and { encounterId = encounter.id, section = section or "overview" } or nil
 end
@@ -3082,12 +3163,7 @@ end
 
 function Addon:SendOfficerAnnouncement(kind, encounterOrId)
     local lines = self:BuildOfficerAnnouncementLines(kind, encounterOrId)
-    local channel
-    if IsInRaid and IsInRaid() then
-        channel = (self.Utils.IsLeaderOrAssistant and self.Utils.IsLeaderOrAssistant()) and "RAID_WARNING" or "RAID"
-    elseif IsInGroup and IsInGroup() then
-        channel = "PARTY"
-    end
+    local channel = self.Utils and self.Utils.GetDefaultGroupChatChannel and self.Utils.GetDefaultGroupChatChannel(true) or nil
     if not channel or not SendChatMessage then
         for _, line in ipairs(lines) do
             self:Print(line)
@@ -3280,33 +3356,60 @@ function Addon:GetEncounterLootRows(encounterOrId, limit)
     if not encounter or not self.lootByItemId then
         return rows
     end
-    for itemId, intel in pairs(self.lootByItemId) do
-        for _, source in ipairs(intel.sources or {}) do
-            if source.encounterId == encounter.id then
-                local stats = self.GetRaidMemoryLootRngStats and self:GetRaidMemoryLootRngStats(itemId, source) or nil
-                local expected = source.dropRate and string.format("%.2f%%", tonumber(source.dropRate) or 0) or "unknown"
-                local actual = stats and stats.actualRate and string.format("%.2f%%", stats.actualRate) or "no kills"
-                local winners = self.GetRaidMemoryItemWinners and self:GetRaidMemoryItemWinners(itemId, 6) or {}
-                local wishes = self.GetRaidMemoryItemWishlist and self:GetRaidMemoryItemWishlist(itemId, 6) or {}
-                table.insert(rows, {
-                    itemId = itemId,
-                    itemName = intel.name,
-                    itemLink = intel.itemLink,
-                    quality = intel.quality,
-                    icon = itemIconFor(itemId, intel.itemLink),
-                    source = source,
-                    stats = stats,
-                    expectedRate = expected,
-                    actualRate = actual,
-                    winners = winners,
-                    wishes = wishes,
-                    label = intel.name or ("Item " .. tostring(itemId)),
-                    detail = tostring(source.sourceName or source.statisticBossName or encounter.name) .. " / expected " .. expected .. " / your raids " .. actual .. " / wants " .. tostring(#wishes) .. " / winners " .. tostring(#winners),
-                    state = #wishes > 0 and "selected" or (#winners > 0 and "expanded" or "muted"),
-                    routeId = "tools.lootdecision",
-                    params = { itemId = itemId },
-                })
-                break
+
+    local function addLootRow(itemId, intel, source)
+        if not intel or not source then
+            return
+        end
+        local stats = self.GetRaidMemoryLootRngStats and self:GetRaidMemoryLootRngStats(itemId, source) or nil
+        local expected = source.dropRate and string.format("%.2f%%", tonumber(source.dropRate) or 0) or "unknown"
+        local actual = stats and stats.actualRate and string.format("%.2f%%", stats.actualRate) or "no kills"
+        local winners = self.GetRaidMemoryItemWinners and self:GetRaidMemoryItemWinners(itemId, 6) or {}
+        local wishes = self.GetRaidMemoryItemWishlist and self:GetRaidMemoryItemWishlist(itemId, 6) or {}
+        table.insert(rows, {
+            itemId = itemId,
+            itemName = intel.name,
+            itemLink = intel.itemLink,
+            quality = intel.quality,
+            icon = itemIconFor(itemId, intel.itemLink),
+            source = source,
+            stats = stats,
+            expectedRate = expected,
+            actualRate = actual,
+            winners = winners,
+            wishes = wishes,
+            label = intel.name or ("Item " .. tostring(itemId)),
+            detail = tostring(source.sourceName or source.statisticBossName or encounter.name) .. " / expected " .. expected .. " / your raids " .. actual .. " / wants " .. tostring(#wishes) .. " / winners " .. tostring(#winners),
+            state = #wishes > 0 and "selected" or (#winners > 0 and "expanded" or "muted"),
+            routeId = "tools.lootdecision",
+            params = { itemId = itemId },
+        })
+    end
+
+    local itemIds = encounterLootItemIds(self, encounter)
+    for _, itemId in ipairs(itemIds or {}) do
+        local intel = self.lootByItemId[itemId] or self.lootByItemId[tonumber(itemId)]
+        if intel then
+            for _, source in ipairs(intel.sources or {}) do
+                if lootSourceMatchesEncounter(source, encounter) then
+                    addLootRow(itemId, intel, source)
+                    break
+                end
+            end
+        end
+    end
+
+    if #rows == 0 then
+        local seen = {}
+        for itemId, intel in pairs(self.lootByItemId) do
+            if not seen[itemId] then
+                for _, source in ipairs(intel.sources or {}) do
+                    if lootSourceMatchesEncounter(source, encounter) then
+                        addLootRow(itemId, intel, source)
+                        seen[itemId] = true
+                        break
+                    end
+                end
             end
         end
     end
@@ -7897,6 +8000,24 @@ local function copyRouteParams(params)
     return copy
 end
 
+local function copyRouteRows(rows, limit, options)
+    options = options or {}
+    local copied = {}
+    for _, row in ipairs(rows or {}) do
+        if not options.skipHeader or tostring(row.label or row.title or "") ~= "What should I fix first?" then
+            local clone = {}
+            for key, value in pairs(row or {}) do
+                clone[key] = key == "params" and copyRouteParams(value) or value
+            end
+            table.insert(copied, clone)
+            if limit and #copied >= limit then
+                break
+            end
+        end
+    end
+    return copied
+end
+
 local function productivityData(addon)
     addon.profile = addon.profile or {}
     addon.profile.productivity = addon.profile.productivity or {}
@@ -7921,6 +8042,8 @@ local function productivityData(addon)
     data.profiler.routeStats = data.profiler.routeStats or {}
     data.profiler.events = data.profiler.events or {}
     data.profiler.order = data.profiler.order or {}
+    data.profiler.providers = data.profiler.providers or {}
+    data.profiler.providerOrder = data.profiler.providerOrder or {}
     if data.profiler.enabled == nil then
         data.profiler.enabled = true
     end
@@ -8352,6 +8475,20 @@ local function formatBytes(bytes)
 end
 
 function Addon:GetSavedDataSizeRows(limit)
+    limit = limit or 80
+    local cached = self.savedDataSizeRowsCache
+    if cached and currentTime() - (cached.builtAt or 0) < 30 then
+        local copy = {}
+        for index, row in ipairs(cached.rows or {}) do
+            if index > limit then
+                break
+            end
+            table.insert(copy, row)
+        end
+        return copy
+    end
+
+    local profilerStartedAt = profilerNowMs()
     local profile = self.profile or {}
     local memory = ensureMemory(self)
     local charDB = self.charDB or {}
@@ -8417,8 +8554,16 @@ function Addon:GetSavedDataSizeRows(limit)
     table.sort(rows, function(left, right)
         return (left.bytes or 0) > (right.bytes or 0)
     end)
-    limit = limit or 80
+    local cacheRows = {}
+    for _, row in ipairs(rows) do
+        table.insert(cacheRows, row)
+    end
+    self.savedDataSizeRowsCache = {
+        builtAt = currentTime(),
+        rows = cacheRows,
+    }
     while #rows > limit do table.remove(rows) end
+    self:RecordProfilerProviderTiming("GetSavedDataSizeRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
     return rows
 end
 
@@ -8495,6 +8640,8 @@ function Addon:PruneSavedData(section)
         trimMap(memory.specialWarnings.rows, memory.specialWarnings.order, 400)
         trimMap(memory.mechanicCalibration.events, memory.mechanicCalibration.eventOrder, 100)
         trimMap(memory.encounterTimerEvidence.rows, memory.encounterTimerEvidence.order, 500)
+        trimMap(memory.encounterTimerDrift.rows, memory.encounterTimerDrift.order, 400)
+        trimMap(memory.encounterTimerDrift.stats, memory.encounterTimerDrift.statOrder, 160)
         trimMap(memory.customEncounterTimers.definitions, memory.customEncounterTimers.order, 60)
         trimMap(memory.customEncounterTimers.history, memory.customEncounterTimers.historyOrder, 160)
         trimMap(memory.timerReplayHarness.reports, memory.timerReplayHarness.order, 80)
@@ -8553,6 +8700,7 @@ function Addon:PruneSavedData(section)
             pruned = pruned + 1
         end
     end
+    self.savedDataSizeRowsCache = nil
     self:RecordOfficerChangelog("Saved data prune", "Section " .. section .. " pruned " .. tostring(pruned) .. " row(s).", "tools.datasize", nil, pruned > 0 and "selected" or "muted")
     return true, "Pruned " .. tostring(pruned) .. " saved-data row(s)."
 end
@@ -9577,7 +9725,7 @@ function Addon:GetDataFixQueueRows(raidQuery, limit)
     addRowsWithPrefix(rows, self.GetEncounterEvidenceV2Rows and self:GetEncounterEvidenceV2Rows(raidId, nil, 16) or {}, "Evidence: ", 16)
     addRowsWithPrefix(rows, self.GetBossQAChecklistRows and self:GetBossQAChecklistRows(raidId, nil, 16) or {}, "QA: ", 16)
     addRowsWithPrefix(rows, self.GetRaidCompletenessRows and self:GetRaidCompletenessRows(raidId, 10) or {}, "Complete: ", 10)
-    addRowsWithPrefix(rows, self.GetSavedDataSizeRows and self:GetSavedDataSizeRows(8) or {}, "Storage: ", 8)
+    addRowsWithPrefix(rows, self.GetSavedVariablesQuickGuardRows and self:GetSavedVariablesQuickGuardRows(3) or {}, "Storage: ", 3)
     limit = limit or 120
     while #rows > limit do table.remove(rows) end
     return rows
@@ -9670,6 +9818,7 @@ local function sessionDisplayName(session)
 end
 
 function Addon:GetRaidNightCommandQueueRows(raidQuery, encounterOrId, limit, includeResolved)
+    local profilerStartedAt = profilerNowMs()
     local encounter = resolveEncounter(self, encounterOrId)
     local raidId = (encounter and encounter.raidId) or selectedRaidId(self, raidQuery)
     local rows = {
@@ -9693,7 +9842,7 @@ function Addon:GetRaidNightCommandQueueRows(raidQuery, encounterOrId, limit, inc
     addQueueRows(rows, self.GetBossDataSourceAuditRows and self:GetBossDataSourceAuditRows(raidId, encounter, 8) or {}, "Source: ", 4)
     addQueueRows(rows, self.GetProgressionReadinessRows and self:GetProgressionReadinessRows(raidId, encounter, 12) or {}, "Progression: ", 5)
     addQueueRows(rows, self.GetRaidReviewInboxRows and self:GetRaidReviewInboxRows(nil, 12) or {}, "Inbox: ", 5)
-    addQueueRows(rows, self.GetSavedVariablesGuardRows and self:GetSavedVariablesGuardRows(8) or {}, "Storage: ", 3)
+    addQueueRows(rows, self.GetSavedVariablesQuickGuardRows and self:GetSavedVariablesQuickGuardRows(3) or {}, "Storage: ", 3)
     addQueueRows(rows, self.GetOfficerRecapWriterRows and self:GetOfficerRecapWriterRows(nil, 8) or {}, "Recap: ", 3)
     if #rows == 1 then
         table.insert(rows, routeRow("No urgent queue items", "Record a roster, pull, loot award, or raid session to populate the command queue.", "tools.raidautopilot", raidId and { raidId = raidId } or nil, "expanded"))
@@ -9712,6 +9861,7 @@ function Addon:GetRaidNightCommandQueueRows(raidQuery, encounterOrId, limit, inc
     end)
     limit = limit or 120
     while #rows > limit do table.remove(rows) end
+    self:RecordProfilerProviderTiming("GetRaidNightCommandQueueRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
     return rows
 end
 
@@ -10548,8 +10698,10 @@ function Addon:GetPlayerProfileFilterRows(playerName, raidQuery, limit, sinceDay
 end
 
 function Addon:GetRaidReviewInboxRows(sessionId, limit)
+    local profilerStartedAt = profilerNowMs()
     local session = latestStoredSession(self, sessionId)
     if not session then
+        self:RecordProfilerProviderTiming("GetRaidReviewInboxRows", profilerNowMs() - profilerStartedAt, "empty")
         return { routeRow("No raid review inbox", "Record a raid session to generate post-raid inbox items.", "memory.sessions", nil, "muted") }
     end
     local rows = {
@@ -10576,6 +10728,7 @@ function Addon:GetRaidReviewInboxRows(sessionId, limit)
     addRowsWithPrefix(rows, self.GetWonItemAdoptionRows and self:GetWonItemAdoptionRows(nil, 12) or {}, "Adoption: ", 12)
     limit = limit or 120
     while #rows > limit do table.remove(rows) end
+    self:RecordProfilerProviderTiming("GetRaidReviewInboxRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
     return rows
 end
 
@@ -10749,6 +10902,19 @@ function Addon:GetSavedVariablesGuardRows(limit)
     end
     table.insert(rows, 1, routeRow("SavedVariables guard", tostring(danger) .. " large section(s). Use safe pruning when this grows before raid.", "tools.datasize", nil, danger > 0 and "danger" or "expanded"))
     limit = limit or 80
+    while #rows > limit do table.remove(rows) end
+    return rows
+end
+
+function Addon:GetSavedVariablesQuickGuardRows(limit)
+    local memory = ensureMemory(self)
+    local charPulls = self.charDB and self.charDB.pullHistory and #self.charDB.pullHistory or 0
+    local rows = {
+        routeRow("SavedVariables quick guard", tostring(#(memory.sessionOrder or {})) .. " session key(s), " .. tostring(#(memory.lootOrder or {})) .. " loot row(s), " .. tostring(charPulls) .. " character pull(s). Open Saved Data Size for full byte estimates.", "tools.datasize", nil, (#(memory.sessionOrder or {}) > 80 or #(memory.lootOrder or {}) > 600 or charPulls > 80) and "selected" or "expanded"),
+        routeRow("Runtime rows", tostring(#(memory.runtimeWatchdog.order or {})) .. " watchdog row(s).", "tools.watchdog", nil, #(memory.runtimeWatchdog.order or {}) > 90 and "selected" or "expanded"),
+        routeRow("Recorder/cache maintenance", "Run full storage/cache checks from Saved Data Size or Cache Resolver, not from nested dashboards.", "tools.cache", nil, "muted"),
+    }
+    limit = limit or 3
     while #rows > limit do table.remove(rows) end
     return rows
 end
@@ -11125,6 +11291,7 @@ function Addon:GetRoleCheatSheetV2Rows(encounterOrId, classFile, role, limit)
 end
 
 function Addon:GetDataRepairInboxRows(raidQuery, limit)
+    local profilerStartedAt = profilerNowMs()
     local raidId = selectedRaidId(self, raidQuery)
     local rows = {
         routeRow("Data repair inbox", raidId and tostring((self.raids and self.raids[raidId] and self.raids[raidId].name) or raidId) or "All raids", "tools.datafixqueue", raidId and { raidId = raidId } or nil, "selected"),
@@ -11146,6 +11313,7 @@ function Addon:GetDataRepairInboxRows(raidQuery, limit)
     addRowsWithPrefix(rows, self.GetRouteSmokeRows and self:GetRouteSmokeRows(8) or {}, "Route: ", 8)
     limit = limit or 140
     while #rows > limit do table.remove(rows) end
+    self:RecordProfilerProviderTiming("GetDataRepairInboxRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
     return rows
 end
 
@@ -11263,15 +11431,7 @@ local function trimChatLine(line)
 end
 
 local function defaultGroupChannel(addon, preferWarning)
-    if IsInRaid and IsInRaid() then
-        if preferWarning and addon.Utils and addon.Utils.IsLeaderOrAssistant and addon.Utils.IsLeaderOrAssistant() then
-            return "RAID_WARNING"
-        end
-        return "RAID"
-    elseif IsInGroup and IsInGroup() then
-        return "PARTY"
-    end
-    return nil
+    return addon.Utils and addon.Utils.GetDefaultGroupChatChannel and addon.Utils.GetDefaultGroupChatChannel(preferWarning) or nil
 end
 
 local function sendChatOrPrint(addon, lines, channel, preferWarning)
@@ -11561,6 +11721,7 @@ function Addon:ClearRuntimeWatchdogEvents()
 end
 
 function Addon:GetRuntimeWatchdogRows(limit)
+    local profilerStartedAt = profilerNowMs()
     local memory = ensureMemory(self)
     local rows = {}
     local eventCount, dangerEvents = #(memory.runtimeWatchdog.order or {}), 0
@@ -11580,9 +11741,15 @@ function Addon:GetRuntimeWatchdogRows(limit)
         end
     end
     table.insert(rows, routeRow("Route smoke", tostring(smokeDanger) .. " failed route(s)." .. (lastSmokeAt and (" Last run " .. formatDate(lastSmokeAt) .. ".") or " Not run yet."), "tools.routesmoke", nil, smokeDanger > 0 and "danger" or "expanded"))
-    local cache = self.ResolveItemCacheNow and self:ResolveItemCacheNow(800) or nil
+    local embedded = limit and limit <= 20
+    local cacheBudget = embedded and 80 or 800
+    local cache = self.ResolveItemCacheNow and self:ResolveItemCacheNow(cacheBudget) or nil
     table.insert(rows, routeRow("Item cache", cache and ("Client tooltips pending " .. tostring(cache.pending or 0) .. " / display missing " .. tostring(cache.displayPending or 0) .. " / actionable " .. tostring(cache.pendingActionable or 0) .. ".") or "GetItemInfo unavailable outside WoW.", "tools.cache", nil, cache and ((cache.pendingActionable or 0) > 0 and "danger" or ((cache.displayPending or 0) > 0 and "selected" or "expanded")) or "muted"))
-    addRowsWithPrefix(rows, self.GetSavedVariablesGuardRows and self:GetSavedVariablesGuardRows(5) or {}, "Storage: ", 5)
+    if embedded then
+        addRowsWithPrefix(rows, self.GetSavedVariablesQuickGuardRows and self:GetSavedVariablesQuickGuardRows(3) or {}, "Storage: ", 3)
+    else
+        addRowsWithPrefix(rows, self.GetSavedVariablesGuardRows and self:GetSavedVariablesGuardRows(5) or {}, "Storage: ", 5)
+    end
     for _, key in ipairs(memory.runtimeWatchdog.order or {}) do
         local event = memory.runtimeWatchdog.events[key]
         if event then
@@ -11592,10 +11759,86 @@ function Addon:GetRuntimeWatchdogRows(limit)
     end
     limit = limit or 120
     while #rows > limit do table.remove(rows) end
+    self:RecordProfilerProviderTiming("GetRuntimeWatchdogRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
+    return rows
+end
+
+local FIX_FIRST_CACHE_TTL = 20
+local FIX_FIRST_REFRESH_DELAY = 1.5
+local FIX_FIRST_REFRESH_COOLDOWN = 8
+
+local function fixFirstCacheKey(raidId, encounterOrId)
+    local encounterId = type(encounterOrId) == "table" and encounterOrId.id or encounterOrId
+    return tostring(raidId or "none") .. ":" .. tostring(encounterId or "none")
+end
+
+local function storeFixFirstCache(addon, raidId, encounterOrId, rows)
+    addon._trcFixFirstRowsCache = addon._trcFixFirstRowsCache or {}
+    addon._trcFixFirstRowsCache[fixFirstCacheKey(raidId, encounterOrId)] = {
+        builtAt = currentTime(),
+        rows = copyRouteRows(rows),
+    }
+end
+
+function Addon:ScheduleFixFirstRowsRefresh(raidQuery, encounterOrId, limit, options)
+    options = options or {}
+    if not C_Timer or not C_Timer.After then
+        return false, "timer-unavailable"
+    end
+    if InCombatLockdown and InCombatLockdown() then
+        return false, "combat"
+    end
+
+    local encounter = resolveEncounter(self, encounterOrId)
+    local raidId = (encounter and encounter.raidId) or selectedRaidId(self, raidQuery)
+    local encounterId = encounter and encounter.id or encounterOrId
+    local key = fixFirstCacheKey(raidId, encounterId)
+    local refreshes = self._trcFixFirstRowsRefreshes or {}
+    self._trcFixFirstRowsRefreshes = refreshes
+
+    local current = currentTime()
+    local cooldown = tonumber(options.cooldown) or FIX_FIRST_REFRESH_COOLDOWN
+    if refreshes[key] and current - refreshes[key] < cooldown then
+        return false, "cooldown"
+    end
+    refreshes[key] = current
+
+    local targetRaidId = raidId
+    local targetEncounterId = encounterId
+    local targetLimit = tonumber(limit) or 12
+    local delay = tonumber(options.delay) or FIX_FIRST_REFRESH_DELAY
+    C_Timer.After(delay, function()
+        if InCombatLockdown and InCombatLockdown() then
+            return
+        end
+        if Addon.GetFixFirstRows then
+            Addon:GetFixFirstRows(targetRaidId, targetEncounterId, targetLimit)
+        end
+    end)
+    return true
+end
+
+function Addon:GetCachedFixFirstRows(raidQuery, encounterOrId, limit, options)
+    options = options or {}
+    local encounter = resolveEncounter(self, encounterOrId)
+    local raidId = (encounter and encounter.raidId) or selectedRaidId(self, raidQuery)
+    local encounterId = encounter and encounter.id or encounterOrId
+    local key = fixFirstCacheKey(raidId, encounterId)
+    local cache = self._trcFixFirstRowsCache and self._trcFixFirstRowsCache[key] or nil
+    local ttl = tonumber(options.ttl) or FIX_FIRST_CACHE_TTL
+    local cacheAge = cache and (currentTime() - (cache.builtAt or 0)) or nil
+    local rows = {}
+    if cache and cache.rows and ((cacheAge or ttl + 1) <= ttl or options.allowStale == true) then
+        rows = copyRouteRows(cache.rows, limit, { skipHeader = options.skipHeader ~= false })
+    end
+    if options.scheduleRefresh == true and (not cache or (cacheAge or ttl + 1) > ttl) then
+        self:ScheduleFixFirstRowsRefresh(raidId, encounterId, options.refreshLimit or 12, options)
+    end
     return rows
 end
 
 function Addon:GetFixFirstRows(raidQuery, encounterOrId, limit)
+    local profilerStartedAt = profilerNowMs()
     local encounter = resolveEncounter(self, encounterOrId)
     local raidId = (encounter and encounter.raidId) or selectedRaidId(self, raidQuery)
     local header = routeRow("What should I fix first?", tostring(encounter and encounter.name or (self.raids and self.raids[raidId] and self.raids[raidId].name) or "current raid") .. " prioritized across setup, loot, players, data, and runtime.", "tools.fixfirst", encounter and { encounterId = encounter.id, raidId = raidId } or (raidId and { raidId = raidId } or nil), "selected")
@@ -11634,6 +11877,8 @@ function Addon:GetFixFirstRows(raidQuery, encounterOrId, limit)
     end
     limit = limit or 120
     while #rows > limit do table.remove(rows) end
+    storeFixFirstCache(self, raidId, encounter and encounter.id or encounterOrId, rows)
+    self:RecordProfilerProviderTiming("GetFixFirstRows", profilerNowMs() - profilerStartedAt, "rows " .. tostring(#rows))
     return rows
 end
 
@@ -12582,6 +12827,14 @@ function Addon:GetLootDramaPreventionV2Rows(itemValue, limit)
     return rows
 end
 
+local function formatProfilerMs(value)
+    value = tonumber(value) or 0
+    if value >= 1000 then
+        return string.format("%.2fs", value / 1000)
+    end
+    return tostring(math.floor(value + 0.5)) .. "ms"
+end
+
 function Addon:RecordProfilerEvent(eventName)
     local data = productivityData(self)
     if data.profiler.enabled == false then
@@ -12615,11 +12868,78 @@ function Addon:RecordProfilerRouteOpen(routeId, tabId, contentHeight)
     data.profiler.routeStats[routeId] = row
 end
 
+function Addon:RecordProfilerRouteTiming(routeId, elapsedMs)
+    elapsedMs = tonumber(elapsedMs)
+    if not elapsedMs then
+        return
+    end
+    local data = productivityData(self)
+    if data.profiler.enabled == false then
+        return
+    end
+    routeId = tostring(routeId or "unknown")
+    local row = data.profiler.routeStats[routeId] or { routeId = routeId, count = 0 }
+    row.renderCount = (row.renderCount or 0) + 1
+    row.lastMs = elapsedMs
+    row.maxMs = math.max(tonumber(row.maxMs) or 0, elapsedMs)
+    row.totalMs = (tonumber(row.totalMs) or 0) + elapsedMs
+    row.avgMs = row.totalMs / row.renderCount
+    row.lastAt = now()
+    if elapsedMs >= 250 then
+        row.slowCount = (row.slowCount or 0) + 1
+    end
+    data.profiler.routeStats[routeId] = row
+end
+
+function Addon:RecordProfilerProviderTiming(providerId, elapsedMs, detail)
+    elapsedMs = tonumber(elapsedMs)
+    if not elapsedMs then
+        return
+    end
+    local data = productivityData(self)
+    if data.profiler.enabled == false then
+        return
+    end
+    providerId = tostring(providerId or "provider")
+    local row = data.profiler.providers[providerId]
+    if not row then
+        row = { providerId = providerId, count = 0 }
+        data.profiler.providers[providerId] = row
+        table.insert(data.profiler.providerOrder, 1, providerId)
+    end
+    row.count = (row.count or 0) + 1
+    row.lastMs = elapsedMs
+    row.maxMs = math.max(tonumber(row.maxMs) or 0, elapsedMs)
+    row.totalMs = (tonumber(row.totalMs) or 0) + elapsedMs
+    row.avgMs = row.totalMs / row.count
+    row.lastAt = now()
+    row.detail = detail
+    if elapsedMs >= 100 then
+        row.slowCount = (row.slowCount or 0) + 1
+    end
+    while #data.profiler.providerOrder > 80 do
+        local key = table.remove(data.profiler.providerOrder)
+        data.profiler.providers[key] = nil
+    end
+end
+
+function Addon:MeasureProvider(providerId, callback, detail)
+    if type(callback) ~= "function" then
+        return nil
+    end
+    local startedAt = profilerNowMs()
+    local results = { callback() }
+    self:RecordProfilerProviderTiming(providerId, profilerNowMs() - startedAt, detail)
+    return unpack(results)
+end
+
 function Addon:ClearPerformanceProfiler()
     local data = productivityData(self)
     data.profiler.routeStats = {}
     data.profiler.events = {}
     data.profiler.order = {}
+    data.profiler.providers = {}
+    data.profiler.providerOrder = {}
     self:RecordOfficerChangelog("Performance profiler cleared", "Route and event counters cleared.", "tools.profiler", nil, "muted")
     return true, "Performance profiler cleared."
 end
@@ -12633,9 +12953,29 @@ function Addon:GetPerformanceProfilerRows(limit)
     for _, row in pairs(data.profiler.routeStats or {}) do
         table.insert(routeRows, row)
     end
-    table.sort(routeRows, function(left, right) return (left.count or 0) > (right.count or 0) end)
+    table.sort(routeRows, function(left, right)
+        if (left.maxMs or 0) == (right.maxMs or 0) then
+            return (left.count or 0) > (right.count or 0)
+        end
+        return (left.maxMs or 0) > (right.maxMs or 0)
+    end)
     for index, row in ipairs(routeRows) do
-        table.insert(rows, routeRow("Route: " .. tostring(row.routeId), tostring(row.count or 0) .. " open(s), last " .. formatDate(row.lastAt) .. ", height " .. tostring(row.contentHeight or "unknown") .. ".", row.routeId, nil, index <= 3 and "selected" or "expanded"))
+        local timing = row.lastMs and (" / last " .. formatProfilerMs(row.lastMs) .. " / avg " .. formatProfilerMs(row.avgMs) .. " / max " .. formatProfilerMs(row.maxMs)) or ""
+        table.insert(rows, routeRow("Route: " .. tostring(row.routeId), tostring(row.count or 0) .. " open(s)" .. timing .. ", last " .. formatDate(row.lastAt) .. ", height " .. tostring(row.contentHeight or "unknown") .. ".", row.routeId, nil, (row.maxMs or 0) >= 500 and "danger" or (index <= 3 and "selected" or "expanded")))
+        if index >= 16 then break end
+    end
+    local providerRows = {}
+    for _, row in pairs(data.profiler.providers or {}) do
+        table.insert(providerRows, row)
+    end
+    table.sort(providerRows, function(left, right)
+        if (left.maxMs or 0) == (right.maxMs or 0) then
+            return tostring(left.providerId) < tostring(right.providerId)
+        end
+        return (left.maxMs or 0) > (right.maxMs or 0)
+    end)
+    for index, row in ipairs(providerRows) do
+        table.insert(rows, routeRow("Provider: " .. tostring(row.providerId), tostring(row.count or 0) .. " call(s) / last " .. formatProfilerMs(row.lastMs) .. " / avg " .. formatProfilerMs(row.avgMs) .. " / max " .. formatProfilerMs(row.maxMs) .. (row.detail and (" / " .. tostring(row.detail)) or ""), "tools.profiler", nil, (row.maxMs or 0) >= 250 and "danger" or "expanded"))
         if index >= 16 then break end
     end
     for _, eventName in ipairs(data.profiler.order or {}) do
@@ -12852,6 +13192,37 @@ local function countPullObservedAbility(addon, encounter, ability)
     return count, amount, pulls
 end
 
+local function timerDriftForAbility(addon, encounter, ability)
+    if addon.GetEncounterTimerDriftSummary then
+        return addon:GetEncounterTimerDriftSummary(encounter, ability and ability.id)
+    end
+    local memory = addon.profile and addon.profile.raidMemory
+    local stats = memory and memory.encounterTimerDrift and memory.encounterTimerDrift.stats
+    return stats and encounter and ability and stats[tostring(encounter.id) .. ":" .. tostring(ability.id or "unknown")] or nil
+end
+
+local function driftState(stat)
+    if not stat or (tonumber(stat.count) or 0) == 0 then
+        return "muted"
+    end
+    local avgAbs = tonumber(stat.avgAbsDrift) or 0
+    if avgAbs > 6 then
+        return "danger"
+    elseif avgAbs > 2.5 then
+        return "selected"
+    end
+    return "expanded"
+end
+
+local function driftText(stat)
+    if not stat or (tonumber(stat.count) or 0) == 0 then
+        return "drift no samples"
+    end
+    return "drift avg " .. formatDuration(stat.avgAbsDrift) ..
+        ", last " .. formatSignedDuration(stat.lastDrift) ..
+        ", samples " .. tostring(stat.count)
+end
+
 local function buildCaptureGoalSnapshot(addon, boss)
     local recorder = addon.charDB and addon.charDB.liveRecorder or {}
     local stages = addon.GetEncounterStages and addon:GetEncounterStages(boss) or (boss.stages or {})
@@ -12968,12 +13339,16 @@ local function buildTimerCalibrationSummary(addon, boss)
         rows = {},
         observed = 0,
         missingTiming = 0,
+        driftSamples = 0,
+        driftTotalAbs = 0,
+        highDrift = 0,
     }
     for _, ability in ipairs(boss.abilities or {}) do
         local count, amount, pulls = countPullObservedAbility(addon, boss, ability)
         local timing = addon.FormatSpellTiming and addon:FormatSpellTiming(boss, ability) or tostring(ability.timing or ability.cooldown or ability.frequency or ability.interval or "timing unknown")
         local hasTiming = hasAbilityTiming(ability)
         local observed = addon.GetObservedTimerForAbility and addon:GetObservedTimerForAbility(boss, ability) or nil
+        local drift = timerDriftForAbility(addon, boss, ability)
         local observedText = "TRC no cadence sample yet"
         if observed and observed.remaining then
             observedText = "TRC next " .. formatDuration(observed.remaining) .. ", interval " .. formatDuration(observed.interval or observed.avgInterval or observed.expectedInterval)
@@ -12982,17 +13357,26 @@ local function buildTimerCalibrationSummary(addon, boss)
         elseif observed and observed.expectedInterval then
             observedText = "TRC waiting for evidence; guide interval " .. formatDuration(observed.expectedInterval)
         end
+        if drift and (tonumber(drift.count) or 0) > 0 then
+            local driftCount = tonumber(drift.count) or 0
+            local avgAbs = tonumber(drift.avgAbsDrift) or 0
+            summary.driftSamples = summary.driftSamples + driftCount
+            summary.driftTotalAbs = summary.driftTotalAbs + (avgAbs * driftCount)
+            if avgAbs > 6 then
+                summary.highDrift = summary.highDrift + 1
+            end
+        end
         if count > 0 then
             summary.observed = summary.observed + 1
         end
         if not hasTiming then
             summary.missingTiming = summary.missingTiming + 1
         end
-        if count > 0 or hasTiming or (observed and ((observed.samples or 0) > 0 or observed.expectedInterval)) then
+        if count > 0 or hasTiming or (drift and (tonumber(drift.count) or 0) > 0) or (observed and ((observed.samples or 0) > 0 or observed.expectedInterval)) then
             table.insert(summary.rows, {
                 label = tostring(ability.name or ability.id),
-                detail = "Guide " .. tostring(timing) .. " / " .. observedText .. " / pull evidence " .. tostring(count) .. " event(s), " .. formatLargeNumber(amount) .. " damage, " .. tostring(pulls) .. " pull(s).",
-                state = (observed and observed.remaining and observed.remaining <= 10) and "danger" or ((count > 0 and hasTiming) and "expanded" or ((count > 0 or not hasTiming) and "danger" or "muted")),
+                detail = "Guide " .. tostring(timing) .. " / " .. observedText .. " / " .. driftText(drift) .. " / pull evidence " .. tostring(count) .. " event(s), " .. formatLargeNumber(amount) .. " damage, " .. tostring(pulls) .. " pull(s).",
+                state = driftState(drift) == "danger" and "danger" or ((observed and observed.remaining and observed.remaining <= 10) and "danger" or ((count > 0 and hasTiming) and "expanded" or ((count > 0 or not hasTiming) and "danger" or "muted"))),
                 routeId = "tools.guidereality",
                 params = { encounterId = boss.id },
             })
@@ -13004,6 +13388,9 @@ local function buildTimerCalibrationSummary(addon, boss)
         end
         return rowSeverityValue(left.state) > rowSeverityValue(right.state)
     end)
+    if summary.driftSamples > 0 then
+        summary.avgAbsDrift = summary.driftTotalAbs / math.max(1, summary.driftSamples)
+    end
     return summary
 end
 
@@ -13011,6 +13398,8 @@ function Addon:RefreshObservedTimerCalibration(raidQuery, encounterOrId)
     local bosses, raidId = selectedBosses(self, raidQuery, encounterOrId)
     local memory = ensureMemory(self)
     local totalObserved = 0
+    local totalDriftSamples = 0
+    local highDrift = 0
     for _, boss in ipairs(bosses or {}) do
         local summary = buildTimerCalibrationSummary(self, boss)
         local key = tostring(boss.id)
@@ -13018,10 +13407,12 @@ function Addon:RefreshObservedTimerCalibration(raidQuery, encounterOrId)
         memory.timerCalibration.summaries[key] = summary
         table.insert(memory.timerCalibration.order, 1, key)
         totalObserved = totalObserved + (summary.observed or 0)
+        totalDriftSamples = totalDriftSamples + (summary.driftSamples or 0)
+        highDrift = highDrift + (summary.highDrift or 0)
     end
     capOrderedMap(memory.timerCalibration.summaries, memory.timerCalibration.order, 120)
-    self:RecordOfficerChangelog("Timer calibration", tostring(#(bosses or {})) .. " boss(es), " .. tostring(totalObserved) .. " observed mechanic(s).", "tools.timercalibration", raidId and { raidId = raidId } or nil, totalObserved > 0 and "selected" or "muted")
-    return true, "Timer calibration refreshed: " .. tostring(totalObserved) .. " observed mechanic(s)."
+    self:RecordOfficerChangelog("Timer calibration", tostring(#(bosses or {})) .. " boss(es), " .. tostring(totalObserved) .. " observed mechanic(s), " .. tostring(totalDriftSamples) .. " drift sample(s).", "tools.timercalibration", raidId and { raidId = raidId } or nil, highDrift > 0 and "danger" or (totalObserved > 0 and "selected" or "muted"))
+    return true, "Timer calibration refreshed: " .. tostring(totalObserved) .. " observed mechanic(s), " .. tostring(totalDriftSamples) .. " drift sample(s)."
 end
 
 function Addon:GetObservedTimerCalibrationRows(raidQuery, encounterOrId, limit)
@@ -13040,7 +13431,10 @@ function Addon:GetObservedTimerCalibrationRows(raidQuery, encounterOrId, limit)
             return
         end
         seen[summary.encounterId] = true
-        table.insert(rows, routeRow(tostring(summary.encounterName or summary.encounterId), tostring(summary.observed or 0) .. " observed mechanic(s), " .. tostring(summary.missingTiming or 0) .. " missing timing field(s), TRC learned cadence included, refreshed " .. formatDate(summary.calibratedAt) .. ".", "tools.timercalibration", { encounterId = summary.encounterId, raidId = summary.raidId }, (summary.missingTiming or 0) > 0 and "danger" or "expanded"))
+        local driftDetail = (tonumber(summary.driftSamples) or 0) > 0
+            and (", drift avg " .. formatDuration(summary.avgAbsDrift) .. " from " .. tostring(summary.driftSamples) .. " sample(s)")
+            or ", no drift samples yet"
+        table.insert(rows, routeRow(tostring(summary.encounterName or summary.encounterId), tostring(summary.observed or 0) .. " observed mechanic(s), " .. tostring(summary.missingTiming or 0) .. " missing timing field(s)" .. driftDetail .. ", TRC learned cadence included, refreshed " .. formatDate(summary.calibratedAt) .. ".", "tools.timercalibration", { encounterId = summary.encounterId, raidId = summary.raidId }, (summary.highDrift or 0) > 0 and "danger" or ((summary.missingTiming or 0) > 0 and "selected" or "expanded")))
         addRowsWithPrefix(rows, summary.rows or {}, "Ability: ", 12)
     end
     for _, key in ipairs(memory.timerCalibration.order or {}) do
@@ -14723,6 +15117,7 @@ function Addon:SetCompactRaidModeEnabled(enabled)
     self:SetSetting("showPlayerRiskOverlay", turnOn)
     self:SetSetting("showRaidLeadTimelineOverlay", turnOn)
     self:SetSetting("showHealerManaPanel", turnOn)
+    self:SetSetting("showHealerManaRestoreButton", turnOn)
     if turnOn then
         if self.CreateContextDock then self:CreateContextDock() end
         if self.CreateLiveTimelineBar then self:CreateLiveTimelineBar() end
@@ -14739,6 +15134,7 @@ function Addon:SetCompactRaidModeEnabled(enabled)
         if self.PlayerRiskOverlay then self.PlayerRiskOverlay:Hide() end
         if self.RaidLeadTimelineOverlay then self.RaidLeadTimelineOverlay:Hide() end
         if self.HealerManaPanel then self.HealerManaPanel:Hide() end
+        if self.HealerManaRestoreButton then self.HealerManaRestoreButton:Hide() end
     end
     self:RecordOfficerChangelog("Compact raid mode", turnOn and "Enabled compact live overlays." or "Disabled compact live overlays.", "tools.compactmode", nil, turnOn and "selected" or "muted")
     return true, "Compact raid mode " .. (turnOn and "enabled." or "disabled.")

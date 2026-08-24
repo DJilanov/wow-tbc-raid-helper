@@ -5,16 +5,6 @@ local MAX_GENERATED_TIMERS = 8
 
 Addon.generatedEncounterTimerSpecs = Addon.generatedEncounterTimerSpecs or {}
 
-local PRIORITY_INTERVALS = {
-    personal_lethal = 30,
-    personal_danger = 34,
-    survival = 38,
-    assigned_due = 45,
-    role_warning = 40,
-    timer = 45,
-    info = 55,
-}
-
 local function normalize(value)
     if Addon.Utils and Addon.Utils.NormalizeKey then
         return Addon.Utils.NormalizeKey(value)
@@ -22,15 +12,6 @@ local function normalize(value)
     value = tostring(value or ""):lower()
     value = value:gsub("[^a-z0-9]+", "_")
     return value:gsub("^_+", ""):gsub("_+$", "")
-end
-
-local function simpleHash(value)
-    local text = tostring(value or "")
-    local total = 0
-    for index = 1, #text do
-        total = total + string.byte(text, index) * index
-    end
-    return total
 end
 
 local function numericValue(value)
@@ -62,19 +43,24 @@ local function timedField(ability)
         or numericValue(ability.timer)
 end
 
+local function spellCooldown(ability)
+    local timing = Addon.GetSpellTimingForAbility and Addon:GetSpellTimingForAbility(ability) or nil
+    return numericValue(timing and timing.cooldown)
+end
+
+local function generatedInterval(ability)
+    local interval = timedField(ability) or spellCooldown(ability)
+    if interval and interval >= 3 then
+        return interval
+    end
+    return nil
+end
+
 local function shouldGenerateAbilityTimer(ability)
     if not ability then
         return false
     end
-    if timedField(ability) then
-        return true
-    end
-    local priority = ability.priority or "info"
-    return priority == "personal_lethal"
-        or priority == "personal_danger"
-        or priority == "survival"
-        or priority == "assigned_due"
-        or priority == "role_warning"
+    return generatedInterval(ability) ~= nil
 end
 
 local function firstStageId(encounter)
@@ -90,26 +76,12 @@ local function startsOnForAbility(encounter, ability)
     return "engage"
 end
 
-local function generatedInterval(encounter, ability)
-    local interval = timedField(ability)
-    if interval and interval >= 3 then
-        return interval
-    end
-    local base = PRIORITY_INTERVALS[ability.priority or "info"] or PRIORITY_INTERVALS.info
-    local spread = simpleHash(tostring(encounter and encounter.id or "") .. ":" .. tostring(ability.id or ability.name)) % 11
-    return base + spread
-end
-
 local function generatedDelay(encounter, ability, interval, index)
     local explicit = numericValue(ability.firstTimer) or numericValue(ability.firstDelay) or numericValue(ability.firstAt)
     if explicit and explicit > 0 then
         return explicit
     end
-    local stagger = 8 + ((index - 1) % 5) * 4
-    if ability.priority == "personal_lethal" or ability.priority == "personal_danger" then
-        stagger = math.max(6, stagger - 3)
-    end
-    return math.min(math.max(5, interval * 0.72), stagger + (simpleHash(ability.id or ability.name) % 5))
+    return interval
 end
 
 local function abilityIcon(ability)
@@ -148,23 +120,25 @@ local function buildGeneratedSpecs(addon, encounter)
         if #specs >= MAX_GENERATED_TIMERS then
             break
         end
-        local interval = generatedInterval(encounter, ability)
-        local delay = generatedDelay(encounter, ability, interval, index)
-        table.insert(specs, {
-            id = "generated:" .. normalize(ability.id or ability.name),
-            abilityId = ability.id,
-            label = ability.name or ability.id,
-            icon = abilityIcon(ability),
-            startsOn = startsOnForAbility(encounter, ability),
-            delay = delay,
-            repeatEvery = interval,
-            soonAt = math.min(8, math.max(3, interval / 6)),
-            emphasizeAt = math.min(12, math.max(6, interval / 4)),
-            priority = ability.priority or "timer",
-            source = "TRC native scaffold",
-            generated = true,
-            detail = "Generated from guide data until local pull evidence or a hand-seeded timer profile improves it.",
-        })
+        local interval = generatedInterval(ability)
+        if interval then
+            local delay = generatedDelay(encounter, ability, interval, index)
+            table.insert(specs, {
+                id = "generated:" .. normalize(ability.id or ability.name),
+                abilityId = ability.id,
+                label = ability.name or ability.id,
+                icon = abilityIcon(ability),
+                startsOn = startsOnForAbility(encounter, ability),
+                delay = delay,
+                repeatEvery = interval,
+                soonAt = math.min(8, math.max(3, interval / 6)),
+                emphasizeAt = math.min(12, math.max(6, interval / 4)),
+                priority = ability.priority or "timer",
+                source = "TRC native scaffold",
+                generated = true,
+                detail = "Generated from guide cooldown data until local pull evidence or a hand-seeded timer profile improves it.",
+            })
+        end
     end
     return specs
 end

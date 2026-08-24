@@ -14,6 +14,150 @@ local function contains(list, value)
 end
 
 local phaseRules = {
+    magtheridon = {
+        order = {
+            [1] = 1,
+            [2] = 2,
+            [3] = 3,
+        },
+        health = {
+            { pct = 30, phase = 3, note = "Magtheridon below 30%: debris phase." },
+        },
+        casts = {
+            [30616] = { phase = 2, note = "Blast Nova detected: Magtheridon active phase." },
+            [36449] = { phase = 3, note = "Debris detected: final phase." },
+        },
+    },
+    netherspite = {
+        order = {
+            [1] = 1,
+            [2] = 1,
+        },
+        casts = {
+            [37014] = { phase = 1, note = "Portal phase spell detected." },
+        },
+    },
+    nightbane = {
+        order = {
+            [1] = 1,
+            [2] = 1,
+        },
+        casts = {
+            [37098] = { phase = 2, note = "Rain of Bones detected: air phase." },
+            [36922] = { phase = 1, note = "Bellowing Roar detected: ground phase." },
+        },
+    },
+    prince_malchezaar = {
+        order = {
+            [1] = 1,
+            [2] = 2,
+            [3] = 3,
+        },
+        health = {
+            { pct = 60, phase = 2, note = "Prince near 60%: axes phase." },
+            { pct = 30, phase = 3, note = "Prince near 30%: burn phase." },
+        },
+        casts = {
+            [30891] = { phase = 3, note = "Summon Axes detected: burn phase." },
+        },
+    },
+    supremus = {
+        order = {
+            [1] = 1,
+            [2] = 1,
+        },
+        casts = {
+            [41951] = { phase = 2, note = "Fixate detected: chase phase." },
+        },
+    },
+    shade_of_akama = {
+        order = {
+            [1] = 1,
+            [2] = 2,
+        },
+        casts = {
+            [40607] = { phase = 2, note = "Shade activation cast detected." },
+            [40955] = { phase = 2, note = "Shade activation cast detected." },
+        },
+    },
+    gurtogg_bloodboil = {
+        order = {
+            normal = 1,
+            fel_rage = 1,
+        },
+        casts = {
+            [40604] = { phase = "fel_rage", note = "Fel Rage detected." },
+            [40594] = { phase = "normal", note = "Fel Rage ended." },
+        },
+    },
+    felmyst = {
+        order = {
+            ground = 1,
+            air = 1,
+        },
+        casts = {
+            [45717] = { phase = "air", note = "Fog Breath detected: air phase." },
+            [45653] = { phase = "ground", note = "Felmyst landing detected." },
+            [45855] = { phase = "ground", note = "Gas Nova detected: ground phase." },
+        },
+    },
+    nalorakk = {
+        order = {
+            [1] = 1,
+            [2] = 1,
+        },
+    },
+    halazzi = {
+        order = {
+            [1] = 1,
+            [2] = 1,
+        },
+    },
+    zuljin = {
+        order = {
+            [1] = 1,
+            [2] = 2,
+            [3] = 3,
+            [4] = 4,
+            [5] = 5,
+        },
+        health = {
+            { pct = 80, phase = 2, note = "Zul'jin near 80%: bear phase." },
+            { pct = 60, phase = 3, note = "Zul'jin near 60%: eagle phase." },
+            { pct = 40, phase = 4, note = "Zul'jin near 40%: lynx phase." },
+            { pct = 20, phase = 5, note = "Zul'jin near 20%: dragonhawk phase." },
+        },
+        casts = {
+            [43095] = { phase = 2, note = "Creeping Paralysis detected: bear phase." },
+            [43150] = { phase = 4, note = "Claw Rage detected: lynx phase." },
+            [43213] = { phase = 5, note = "Flame Whirl detected: dragonhawk phase." },
+        },
+    },
+    kiljaeden = {
+        order = {
+            hands = 1,
+            kiljaeden = 2,
+            reflections = 3,
+            final = 4,
+        },
+        health = {
+            { pct = 85, phase = "reflections", note = "Kil'jaeden below 85%: reflection phase." },
+            { pct = 25, phase = "final", note = "Kil'jaeden below 25%: final Darkness phase." },
+        },
+        casts = {
+            [46605] = { phase = "reflections", note = "Darkness detected: Kil'jaeden active phase." },
+            [46680] = { phase = "reflections", note = "Shadow Spike detected." },
+        },
+    },
+    alar = {
+        order = {
+            platforms = 1,
+            ground = 2,
+        },
+        casts = {
+            [34342] = { phase = "ground", note = "Al'ar rebirth heal detected: ground phase." },
+        },
+    },
     kaelthas = {
         health = {
             { pct = 50, phase = "gravity", note = "Kael reached 50%: Gravity Lapse phase." },
@@ -35,6 +179,16 @@ local phaseRules = {
             [21272] = { phase = "weapons", note = "Weapon defeated." },
             [21273] = { phase = "weapons", note = "Weapon defeated." },
             [21274] = { phase = "weapons", note = "Weapon defeated." },
+        },
+    },
+    solarian = {
+        order = {
+            [1] = 1,
+            [2] = 2,
+            [3] = 3,
+        },
+        health = {
+            { pct = 20, phase = 3, note = "Solarian near 20%: final voidwalker form." },
         },
     },
     vashj = {

@@ -83,7 +83,7 @@ Addon:RegisterEncounter({
         {
             id = "fel_rage",
             name = "Fel Rage",
-            spellIds = { 40604 },
+            spellIds = { 40604, 40594 },
             priority = "personal_lethal",
             duration = 30,
             normalText = "Fel Rage on you - survive",

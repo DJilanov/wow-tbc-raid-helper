@@ -45,6 +45,15 @@ local function formatSeconds(seconds)
     return string.format("%.1fs", seconds)
 end
 
+local function formatSignedSeconds(seconds)
+    seconds = tonumber(seconds)
+    if not seconds then
+        return "?"
+    end
+    local sign = seconds > 0 and "+" or ""
+    return sign .. formatSeconds(seconds)
+end
+
 local function formatNumber(value)
     value = tonumber(value) or 0
     if value >= 1000000 then
@@ -115,6 +124,11 @@ local function ensureMemory(addon)
     memory.encounterTimerEvidence = memory.encounterTimerEvidence or { rows = {}, order = {} }
     memory.encounterTimerEvidence.rows = memory.encounterTimerEvidence.rows or {}
     memory.encounterTimerEvidence.order = memory.encounterTimerEvidence.order or {}
+    memory.encounterTimerDrift = memory.encounterTimerDrift or { rows = {}, order = {}, stats = {}, statOrder = {} }
+    memory.encounterTimerDrift.rows = memory.encounterTimerDrift.rows or {}
+    memory.encounterTimerDrift.order = memory.encounterTimerDrift.order or {}
+    memory.encounterTimerDrift.stats = memory.encounterTimerDrift.stats or {}
+    memory.encounterTimerDrift.statOrder = memory.encounterTimerDrift.statOrder or {}
     return memory
 end
 
@@ -197,7 +211,7 @@ local function cleanTimerLabel(timer)
 end
 
 function Addon:ShowEncounterTimerCountdown(timer, remaining, reason)
-    if not timer or self:GetSetting("timerCountdownAlerts") == false then
+    if not timer or timer.countdown == false or self:GetSetting("timerCountdownAlerts") == false then
         return false
     end
     if timer.encounterId and self.IsEncounterAllowedForLiveSurface and not self:IsEncounterAllowedForLiveSurface(timer.encounterId) then
@@ -390,7 +404,53 @@ local function roleRelevance(addon, encounter, ability, timer, context)
     return false, tostring(addon.GetRoleLabel and addon:GetRoleLabel(role) or role), "Lower priority for your current role."
 end
 
-local function timerConfidence(timer)
+local function timerAccuracy(timer, drift)
+    local source = tostring(timer and timer.source or "TRC")
+    local detail = tostring(timer and timer.detail or "")
+    local lower = (source .. " " .. detail):lower()
+    local samples = tonumber(drift and drift.count) or 0
+    local avgAbs = tonumber(drift and drift.avgAbsDrift)
+    local last = tonumber(drift and drift.lastDrift)
+    if samples >= 2 and avgAbs then
+        local driftText = "Local drift avg " .. formatSeconds(avgAbs) .. " across " .. tostring(samples) .. " sample(s)"
+        if last then
+            driftText = driftText .. "; last " .. formatSignedSeconds(last)
+        end
+        if avgAbs <= 2.5 then
+            return "Exact", "Exact", "expanded", driftText .. "."
+        elseif avgAbs <= 6 then
+            return "Approx", "Approx", "selected", driftText .. ". Watch the bar, but expect a small live swing."
+        end
+        return "Variable", "Var", "danger", driftText .. ". Treat this as a planning window, not an exact cast."
+    end
+
+    if lower:find("variable", 1, true)
+        or lower:find("wide", 1, true)
+        or lower:find("random", 1, true)
+        or lower:find("scan", 1, true) then
+        return "Variable", "Var", "selected", "Boss-mod/source data marks this as variable or scan-based."
+    elseif lower:find("midpoint", 1, true)
+        or lower:find("approx", 1, true)
+        or lower:find("window", 1, true)
+        or lower:find("scaffold", 1, true)
+        or lower:find("guide", 1, true) then
+        return "Approx", "Approx", "selected", "Guide or midpoint timer; local pull evidence will tighten it."
+    elseif lower:find("learned", 1, true) or lower:find("observed", 1, true) then
+        local learnedSamples = tonumber(lower:match("samples%s+(%d+)")) or 1
+        if learnedSamples >= 3 then
+            return "Exact", "Exact", "expanded", "Learned from repeated local cadence samples."
+        end
+        return "Approx", "Approx", "selected", "Low-sample learned cadence; keep validating it."
+    elseif lower:find("combat log", 1, true) or lower:find("officer", 1, true) or lower:find("custom", 1, true) then
+        return "Exact", "Exact", "expanded", "Direct live timer source."
+    elseif lower:find("bigwigs", 1, true) or lower:find("dbm", 1, true) then
+        return "Exact", "Exact", "expanded", "Seeded from boss-mod timing and not marked variable."
+    end
+
+    return "Approx", "Approx", "muted", "No local drift samples yet."
+end
+
+local function timerConfidence(timer, drift)
     local source = tostring(timer and timer.source or "TRC")
     local score, detail = 58, "Guide fallback; not enough local evidence yet."
     local lower = source:lower()
@@ -414,6 +474,17 @@ local function timerConfidence(timer)
     if timer and timer.externalSource then
         score = math.min(94, score + 6)
         detail = detail .. " Also matched " .. tostring(timer.externalSource) .. "."
+    end
+    if drift and tonumber(drift.count) and tonumber(drift.count) >= 2 then
+        local avgAbs = tonumber(drift.avgAbsDrift) or 0
+        if avgAbs <= 2.5 then
+            score = math.min(96, score + 8)
+        elseif avgAbs <= 6 then
+            score = math.max(68, math.min(score, 84))
+        else
+            score = math.min(score, 62)
+        end
+        detail = detail .. " Local drift avg " .. formatSeconds(avgAbs) .. " across " .. tostring(drift.count) .. " sample(s)."
     end
 
     local label = "low"
@@ -601,11 +672,18 @@ local function enrichTimer(addon, encounter, timer, timers, context)
     local ability = abilityById(encounter, timer.abilityId)
     local owners = timerOwners(addon, encounter, ability)
     local roleRelevant, roleLabel, roleDetail = roleRelevance(addon, encounter, ability, timer, context)
-    local confidenceScore, confidenceLabel, confidenceState, confidenceDetail = timerConfidence(timer)
+    local drift = ability and addon.GetEncounterTimerDriftSummary and addon:GetEncounterTimerDriftSummary(encounter, ability.id) or nil
+    local accuracyLabel, accuracyShort, accuracyState, accuracyDetail = timerAccuracy(timer, drift)
+    local confidenceScore, confidenceLabel, confidenceState, confidenceDetail = timerConfidence(timer, drift)
     local riskScore, riskLabel, riskState, riskDetail, overlaps = timerRisk(addon, timer, timers, ability, owners, roleRelevant, context)
     local noiseAction, noiseLabel = noiseDecision(addon, timer, riskScore, roleRelevant, owners)
 
     row.ability = ability
+    row.drift = drift
+    row.accuracyLabel = accuracyLabel
+    row.accuracyShort = accuracyShort
+    row.accuracyState = accuracyState
+    row.accuracyDetail = accuracyDetail
     row.ownerInfo = owners
     row.ownerLabel = owners.label
     row.ownerState = owners.state
@@ -955,6 +1033,7 @@ function Addon:GetTimerAccuracyDashboardRows(encounterOrId, limit)
     local memory = ensureMemory(self)
     local summary = self:GetTimerCoverageSummary(encounter)
     local evidence, bySource, byKind = 0, {}, {}
+    local driftSamples, driftTotalAbs, worstDrift, worstLabel = 0, 0, 0, nil
     for _, key in ipairs(memory.encounterTimerEvidence.order or {}) do
         local row = memory.encounterTimerEvidence.rows and memory.encounterTimerEvidence.rows[key]
         if row and row.encounterId == encounter.id then
@@ -963,15 +1042,37 @@ function Addon:GetTimerAccuracyDashboardRows(encounterOrId, limit)
             byKind[row.kind or "timer"] = (byKind[row.kind or "timer"] or 0) + 1
         end
     end
+    for _, stat in pairs(memory.encounterTimerDrift.stats or {}) do
+        if stat and stat.encounterId == encounter.id then
+            local count = tonumber(stat.count) or 0
+            local avgAbs = tonumber(stat.avgAbsDrift) or 0
+            driftSamples = driftSamples + count
+            driftTotalAbs = driftTotalAbs + (avgAbs * count)
+            if avgAbs > worstDrift then
+                worstDrift = avgAbs
+                worstLabel = stat.abilityName or stat.lastLabel
+            end
+        end
+    end
     local rows = {
         routeRow(
             "Timer accuracy dashboard",
-            "coverage " .. tostring(summary and summary.score or 0) .. "% / local evidence rows " .. tostring(evidence) .. " / native specs " .. tostring(summary and summary.nativeCount or 0) .. ".",
+            "coverage " .. tostring(summary and summary.score or 0) .. "% / local evidence rows " .. tostring(evidence) .. " / drift samples " .. tostring(driftSamples) .. " / native specs " .. tostring(summary and summary.nativeCount or 0) .. ".",
             "tools.timeraudit",
             { encounterId = encounter.id },
             summary and summary.state or "muted"
         ),
     }
+    if driftSamples > 0 then
+        local avgDrift = driftTotalAbs / math.max(1, driftSamples)
+        table.insert(rows, routeRow(
+            "Observed timer drift",
+            "avg " .. formatSeconds(avgDrift) .. " / worst " .. tostring(worstLabel or "timer") .. " avg " .. formatSeconds(worstDrift) .. ".",
+            "tools.timercalibration",
+            { encounterId = encounter.id, raidId = encounter.raidId },
+            avgDrift > 6 and "danger" or (avgDrift > 2.5 and "selected" or "expanded")
+        ))
+    end
     for source, count in pairs(bySource) do
         table.insert(rows, routeRow("Source: " .. tostring(source), tostring(count) .. " local timer evidence row(s).", "tools.timers", { encounterId = encounter.id }, source == "TRC static" and "selected" or "expanded"))
     end

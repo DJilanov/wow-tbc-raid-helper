@@ -29,8 +29,12 @@ local defaults = {
         showPlayerRiskOverlay = true,
         showLiveTimelineBar = true,
         showEncounterTimerBars = true,
+        showEncounterTimerRestoreButton = true,
+        encounterTimerPanelMode = "live",
         showRaidLeadTimelineOverlay = true,
         showHealerManaPanel = true,
+        showHealerManaRestoreButton = true,
+        healerManaPanelMode = "healers",
         healerManaAlerts = true,
         healerManaRaidWarnings = false,
         healerMonitorManual = {
@@ -409,6 +413,16 @@ local defaults = {
             xOfs = -132,
             yOfs = 100,
         },
+        encounterTimerPanelSize = {
+            width = 390,
+            height = 222,
+        },
+        encounterTimerRestoreButtonPosition = {
+            point = "RIGHT",
+            relativePoint = "RIGHT",
+            xOfs = -132,
+            yOfs = 100,
+        },
         emphasizedTimerBarPosition = {
             point = "CENTER",
             relativePoint = "CENTER",
@@ -420,6 +434,22 @@ local defaults = {
             relativePoint = "TOP",
             xOfs = 0,
             yOfs = -315,
+        },
+        healerManaPanelPosition = {
+            point = "RIGHT",
+            relativePoint = "RIGHT",
+            xOfs = -84,
+            yOfs = -78,
+        },
+        healerManaPanelSize = {
+            width = 424,
+            height = 222,
+        },
+        healerManaRestoreButtonPosition = {
+            point = "RIGHT",
+            relativePoint = "RIGHT",
+            xOfs = -84,
+            yOfs = -78,
         },
         mainFrameScale = 1.0,
     },
@@ -633,7 +663,12 @@ function Addon:ResetUIPositions()
     self.profile.panicButtonSize = defaults.profile.panicButtonSize
     self.profile.panicButtonPosition = Utils.CopyTable(defaults.profile.panicButtonPosition)
     self.profile.timerBarPosition = Utils.CopyTable(defaults.profile.timerBarPosition)
+    self.profile.encounterTimerPanelSize = Utils.CopyTable(defaults.profile.encounterTimerPanelSize)
+    self.profile.encounterTimerRestoreButtonPosition = Utils.CopyTable(defaults.profile.encounterTimerRestoreButtonPosition)
     self.profile.emphasizedTimerBarPosition = Utils.CopyTable(defaults.profile.emphasizedTimerBarPosition)
+    self.profile.healerManaPanelPosition = Utils.CopyTable(defaults.profile.healerManaPanelPosition)
+    self.profile.healerManaPanelSize = Utils.CopyTable(defaults.profile.healerManaPanelSize)
+    self.profile.healerManaRestoreButtonPosition = Utils.CopyTable(defaults.profile.healerManaRestoreButtonPosition)
 
     if self.UI and self.UI.PositionFromSaved then
         if self.MainFrame then
@@ -648,10 +683,21 @@ function Addon:ResetUIPositions()
             self.UI.PositionFromSaved(self.PanicButton, self.profile.panicButtonPosition, "CENTER", 320, -120)
         end
         if self.EncounterTimerBars then
+            self.EncounterTimerBars:SetSize(self.profile.encounterTimerPanelSize.width or 390, self.profile.encounterTimerPanelSize.height or 222)
             self.UI.PositionFromSaved(self.EncounterTimerBars, self.profile.timerBarPosition, "RIGHT", -132, 100)
+        end
+        if self.EncounterTimerRestoreButton then
+            self.UI.PositionFromSaved(self.EncounterTimerRestoreButton, self.profile.encounterTimerRestoreButtonPosition, "RIGHT", -132, 100)
         end
         if self.EncounterTimerEmphasisBars then
             self.UI.PositionFromSaved(self.EncounterTimerEmphasisBars, self.profile.emphasizedTimerBarPosition, "CENTER", 0, 72)
+        end
+        if self.HealerManaPanel then
+            self.HealerManaPanel:SetSize(self.profile.healerManaPanelSize.width or 424, self.profile.healerManaPanelSize.height or 222)
+            self.UI.PositionFromSaved(self.HealerManaPanel, self.profile.healerManaPanelPosition, "RIGHT", -84, -78)
+        end
+        if self.HealerManaRestoreButton then
+            self.UI.PositionFromSaved(self.HealerManaRestoreButton, self.profile.healerManaRestoreButtonPosition, "RIGHT", -84, -78)
         end
     end
 

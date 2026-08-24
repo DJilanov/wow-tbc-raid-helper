@@ -183,6 +183,54 @@ function Utils.IsLeaderOrAssistant()
     return false
 end
 
+function Utils.GetInstanceType()
+    if IsInInstance then
+        local ok, inInstance, instanceType = pcall(IsInInstance)
+        if ok then
+            return inInstance == true, instanceType
+        end
+    end
+    if GetInstanceInfo then
+        local ok, _, instanceType = pcall(GetInstanceInfo)
+        if ok then
+            return instanceType ~= nil and instanceType ~= "none", instanceType
+        end
+    end
+    return false, nil
+end
+
+function Utils.IsPvPInstance()
+    local inInstance, instanceType = Utils.GetInstanceType()
+    return inInstance and (instanceType == "pvp" or instanceType == "arena")
+end
+
+function Utils.GetDefaultAddonCommChannel()
+    if Utils.IsPvPInstance() then
+        return nil
+    end
+    if IsInRaid and IsInRaid() then
+        return "RAID"
+    elseif IsInGroup and IsInGroup() then
+        return "PARTY"
+    end
+    return nil
+end
+
+function Utils.GetDefaultGroupChatChannel(preferWarning)
+    if Utils.IsPvPInstance() then
+        return nil
+    end
+    if IsInRaid and IsInRaid() then
+        if preferWarning and Utils.IsLeaderOrAssistant() then
+            return "RAID_WARNING"
+        end
+        return "RAID"
+    elseif IsInGroup and IsInGroup() then
+        return "PARTY"
+    end
+    return nil
+end
+
 function Utils.CallSafely(owner, methodName, ...)
     if owner and owner[methodName] then
         local ok, err = pcall(owner[methodName], owner, ...)

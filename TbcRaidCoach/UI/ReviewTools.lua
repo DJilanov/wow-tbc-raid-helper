@@ -5275,6 +5275,77 @@ local function addRoutedRows(parent, y, rows)
     return y
 end
 
+local function compactRowColor(state)
+    if state == "danger" then
+        return UI.Theme.ember
+    elseif state == "selected" then
+        return UI.Theme.gold
+    elseif state == "expanded" then
+        return UI.Theme.arcane
+    end
+    return UI.Theme.textMuted
+end
+
+local function truncateText(value, limit)
+    value = tostring(value or "")
+    limit = limit or 80
+    if value:len() <= limit then
+        return value
+    end
+    return value:sub(1, math.max(1, limit - 3)) .. "..."
+end
+
+local function addCompactRoutedRows(parent, y, rows, options)
+    options = options or {}
+    local width = contentWidth(parent)
+    local rowHeight = tonumber(options.rowHeight) or 24
+    local gap = tonumber(options.gap) or 2
+    local labelWidth = math.min(190, math.max(128, math.floor(width * 0.34)))
+    local detailWidth = math.max(160, width - labelWidth - 36)
+    local labelLimit = math.max(18, math.floor(labelWidth / 7))
+    local detailLimit = math.max(26, math.floor(detailWidth / 6))
+
+    for _, row in ipairs(rows or {}) do
+        if row and (not row.itemId) then
+            local frame = UI.Track(parent, CreateFrame("Frame", nil, parent))
+            frame:SetSize(width, rowHeight)
+            frame:SetPoint("TOPLEFT", parent, "TOPLEFT", 0, y)
+            frame:EnableMouse(true)
+
+            local color = compactRowColor(row.state)
+            local line = frame:CreateTexture(nil, "ARTWORK")
+            line:SetTexture("Interface\\Buttons\\WHITE8X8")
+            line:SetPoint("LEFT", frame, "LEFT", 0, 0)
+            line:SetSize(2, rowHeight - 4)
+            line:SetVertexColor(color.r, color.g, color.b, row.state == "muted" and 0.45 or 0.9)
+
+            local label = UI.CreateText(frame, truncateText(row.label or row.title or "Row", labelLimit), "GameFontNormalSmall", labelWidth, "LEFT")
+            label:SetPoint("LEFT", frame, "LEFT", 8, 0)
+            label:SetTextColor(color.r, color.g, color.b, row.state == "muted" and 0.75 or 1)
+
+            local detail = UI.CreateText(frame, truncateText(row.detail or "", detailLimit), "GameFontDisableSmall", detailWidth, "LEFT")
+            detail:SetPoint("LEFT", label, "RIGHT", 10, 0)
+            detail:SetTextColor(UI.Theme.textMuted.r, UI.Theme.textMuted.g, UI.Theme.textMuted.b, row.state == "muted" and 0.68 or 1)
+
+            local tooltipTitle = tostring(row.label or row.title or "Row")
+            local tooltipBody = tostring(row.tooltip or row.detail or "")
+            if row.routeId or row.actionId then
+                tooltipBody = tooltipBody .. "\nClick to open."
+                frame:SetScript("OnMouseUp", function(_, button)
+                    if button == "LeftButton" then
+                        applyRouteOrAction(row)
+                    end
+                end)
+            end
+            UI.AddTooltip(frame, tooltipTitle, tooltipBody)
+            y = y - rowHeight - gap
+        else
+            y = addItemCardRow(parent, row, y, (row and (row.routeId or row.actionId)) and applyRouteOrAction or nil, row and row.itemId and 78 or 66)
+        end
+    end
+    return y
+end
+
 local function workflowCopyParams(params)
     local copy = {}
     if type(params) == "table" then
@@ -6269,7 +6340,7 @@ function Addon:ShowObservedTimerCalibrationInFrame(encounter, options)
     encounter = resolveEncounter(self, encounter or params.encounterId)
     local raidId = params.raidId or (encounter and encounter.raidId) or routeRaidId(self, params)
     local routeParams = encounter and { encounterId = encounter.id, raidId = raidId } or (raidId and { raidId = raidId } or nil)
-    local frame, parent, y = self:BeginMainTab("timercalibration", "Observed Timer Calibration", 4200, self:MainRouteOptions("tools.timercalibration", options, routeParams))
+    local frame, parent, y = self:BeginMainTab("timercalibration", "Observed Timer Calibration", 1800, self:MainRouteOptions("tools.timercalibration", options, routeParams))
     y = addRaidSwitchButtons(parent, y, "tools.timercalibration", raidId)
     local x = 0
     x, y = addWrappedButton(parent, "Refresh", x, y, 82, function()
@@ -6287,8 +6358,8 @@ function Addon:ShowObservedTimerCalibrationInFrame(encounter, options)
         Addon:NavigateToRoute("tools.recorder", routeParams)
     end, "selected")
     y = y - 42
-    y = addRoutedRows(parent, y, self.GetObservedTimerCalibrationRows and self:GetObservedTimerCalibrationRows(raidId, encounter, 180) or {})
-    frame.scrollChild:SetHeight(math.max(4200, math.abs(y) + 80))
+    y = addCompactRoutedRows(parent, y, self.GetObservedTimerCalibrationRows and self:GetObservedTimerCalibrationRows(raidId, encounter, 180) or {}, { rowHeight = 22, gap = 1 })
+    frame.scrollChild:SetHeight(math.max(900, math.abs(y) + 80))
 end
 
 function Addon:ShowWipeRootCauseClassifierInFrame(encounter, options)
@@ -6495,6 +6566,90 @@ function Addon:ShowBossFarmAutomationInFrame(options)
     y = y - 42
     y = addRoutedRows(parent, y, self.GetBossFarmAutomationRows and self:GetBossFarmAutomationRows(raidId, 160) or {})
     frame.scrollChild:SetHeight(math.max(3800, math.abs(y) + 80))
+end
+
+function Addon:ShowTrashFarmInFrame(options)
+    options = options or {}
+    local params = options.routeParams or {}
+    local frame, parent, y = self:BeginMainTab("trashfarm", "Trash Farm", 3000, self:MainRouteOptions("tools.trashfarm", options))
+    local width = contentWidth(parent)
+    local activeSession = self.GetActiveTrashFarmSession and self:GetActiveTrashFarmSession() or nil
+    local x = 0
+
+    x, y = addWrappedButton(parent, "Start BT", x, y, 82, function()
+        local _, message = Addon:StartTrashFarm("bt_trash")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, activeSession and "muted" or "selected")
+    x, y = addWrappedButton(parent, "Scan", x, y, 66, function()
+        local _, message = Addon:ScanTrashFarmRoster("ui")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, activeSession and "expanded" or "muted")
+    x, y = addWrappedButton(parent, "Run +1", x, y, 74, function()
+        local _, message = Addon:CompleteTrashFarmRun()
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "selected")
+    x, y = addWrappedButton(parent, "Export", x, y, 72, function()
+        local _, message = Addon:PrintTrashFarmExport()
+        Addon:Print(message)
+    end, activeSession and "expanded" or "muted")
+    x, y = addWrappedButton(parent, "End", x, y, 58, function()
+        local _, message = Addon:EndTrashFarm()
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, activeSession and "danger" or "muted")
+    y = y - 42
+
+    local col = math.floor((width - 20) / 3)
+    local playerInput = addInlineInput(parent, "Player", 0, y, col, params.playerName or "")
+    local itemInput = addInlineInput(parent, "Item ID Or Link", col + 10, y, col, params.itemValue or "")
+    local countInput = addInlineInput(parent, "Copies Or Count", (col + 10) * 2, y, col, params.count or "")
+    y = y - 58
+
+    x = 0
+    x, y = addWrappedButton(parent, "Save SR", x, y, 84, function()
+        local _, message = Addon:SetTrashFarmReserve(playerInput:GetText(), itemInput:GetText(), countInput:GetText())
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "selected")
+    x, y = addWrappedButton(parent, "Clear SR", x, y, 82, function()
+        local _, message = Addon:ClearTrashFarmReserve(playerInput:GetText(), itemInput:GetText())
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "muted")
+    x, y = addWrappedButton(parent, "Award", x, y, 76, function()
+        local _, message = Addon:RecordTrashFarmAward(itemInput:GetText(), playerInput:GetText(), "manual", "UI")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "expanded")
+    x, y = addWrappedButton(parent, "Mark", x, y, 66, function()
+        local _, message = Addon:RecordTrashFarmMark(playerInput:GetText(), countInput:GetText(), "manual")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "selected")
+    x, y = addWrappedButton(parent, "Heart Auto", x, y, 100, function()
+        local _, message = Addon:RecordTrashFarmHeart("auto", playerInput:GetText(), countInput:GetText(), "manual")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "selected")
+    x, y = addWrappedButton(parent, "Heart Guild", x, y, 104, function()
+        local _, message = Addon:RecordTrashFarmHeart("guild", playerInput:GetText(), countInput:GetText(), "manual")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "danger")
+    x, y = addWrappedButton(parent, "Heart Raid", x, y, 96, function()
+        local _, message = Addon:RecordTrashFarmHeart("raid", playerInput:GetText(), countInput:GetText(), "manual")
+        Addon:Print(message)
+        Addon:NavigateToRoute("tools.trashfarm", nil, { replace = true })
+    end, "expanded")
+    y = y - 40
+
+    y = addLine(parent, "Slash shortcuts: /coach trashfarm sr Player 32527 2, /coach trashfarm award Player 32527, /coach trashfarm heart auto, /coach trashfarm run.", y, "GameFontHighlightSmall", UI.Theme.textMuted)
+    y = y - 8
+    y = addCompactRoutedRows(parent, y, self.GetTrashFarmRows and self:GetTrashFarmRows(180) or {}, { rowHeight = 28, gap = 3 })
+    frame.scrollChild:SetHeight(math.max(3000, math.abs(y) + 80))
 end
 
 function Addon:ShowPostRaidImprovementPackInFrame(options)
@@ -6707,14 +6862,22 @@ function Addon:ShowHealerManaMonitorInFrame(options)
     local frame, parent, y = self:BeginMainTab("healermana", "Healer Mana Monitor", 2600, self:MainRouteOptions("tools.healermana", options))
     local x = 0
     x, y = addWrappedButton(parent, "Show Panel", x, y, 104, function()
-        Addon:SetSetting("showHealerManaPanel", true)
-        if Addon.CreateHealerManaPanel then Addon:CreateHealerManaPanel() end
-        if Addon.RefreshHealerManaPanel then Addon:RefreshHealerManaPanel() end
+        if Addon.ShowHealerManaPanel then
+            Addon:ShowHealerManaPanel(true)
+        else
+            Addon:SetSetting("showHealerManaPanel", true)
+            if Addon.CreateHealerManaPanel then Addon:CreateHealerManaPanel() end
+            if Addon.RefreshHealerManaPanel then Addon:RefreshHealerManaPanel() end
+        end
         Addon:NavigateToRoute("tools.healermana", nil, { replace = true })
     end, "selected")
     x, y = addWrappedButton(parent, "Hide Panel", x, y, 100, function()
-        Addon:SetSetting("showHealerManaPanel", false)
-        if Addon.HealerManaPanel then Addon.HealerManaPanel:Hide() end
+        if Addon.HideHealerManaPanel then
+            Addon:HideHealerManaPanel()
+        else
+            Addon:SetSetting("showHealerManaPanel", false)
+            if Addon.HealerManaPanel then Addon.HealerManaPanel:Hide() end
+        end
         Addon:NavigateToRoute("tools.healermana", nil, { replace = true })
     end, "muted")
     x, y = addWrappedButton(parent, "Refresh", x, y, 82, function()

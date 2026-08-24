@@ -10,6 +10,7 @@ local function eventMap(...)
 end
 
 local CAST_EVENTS = eventMap("SPELL_CAST_START", "SPELL_CAST_SUCCESS")
+local CAST_SUCCESS_EVENTS = eventMap("SPELL_CAST_SUCCESS")
 local CAST_AND_CREATE_EVENTS = eventMap("SPELL_CAST_START", "SPELL_CAST_SUCCESS", "SPELL_CREATE", "SPELL_SUMMON")
 local AURA_EVENTS = eventMap("SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE")
 local CAST_OR_AURA_EVENTS = eventMap("SPELL_CAST_START", "SPELL_CAST_SUCCESS", "SPELL_AURA_APPLIED", "SPELL_AURA_APPLIED_DOSE")
@@ -103,7 +104,7 @@ local specialWarningRules = {
     { id = "vashj_elite", encounterId = "vashj", abilityId = "coilfang_elite", events = CAST_AND_CREATE_EVENTS, target = "any", precision = "add_control", priority = "assigned_due", mainText = "Naga add", detailText = "Tank pickup now; keep core lanes clear.", cooldown = 10 },
     { id = "vashj_strider", encounterId = "vashj", abilityId = "coilfang_strider", events = CAST_AND_CREATE_EVENTS, target = "any", precision = "add_control", priority = "assigned_due", mainText = "Strider add", detailText = "Kiter/slows execute before it reaches the raid.", cooldown = 10 },
     { id = "vashj_core", encounterId = "vashj", abilityId = "shield_core", events = CAST_OR_AURA_EVENTS, target = "any", precision = "sequence", priority = "assigned_due", mainText = "Core handoff", detailText = "Pass cleanly to the generator chain.", cooldown = 5, protectedActionKey = "tainted_core" },
-    { id = "void_reaver_orb", encounterId = "void_reaver", abilityId = "arcane_orb", events = CAST_AND_CREATE_EVENTS, target = "any", precision = "area_awareness", priority = "personal_lethal", mainText = "Arcane Orb launched", detailText = "Move if the orb is heading near you; exact travel path is visual.", cooldown = 5 },
+    { id = "void_reaver_orb", encounterId = "void_reaver", abilityId = "arcane_orb", events = CAST_SUCCESS_EVENTS, target = "any", precision = "area_awareness", priority = "personal_lethal", mainText = "Arcane Orb on {target}", playerMainText = "Arcane Orb on you - move", detailText = "Move if the orb path is near you; exact travel path is visual.", playerDetailText = "Move now and do not drag the orb through players.", cooldown = 1, perTarget = true },
     { id = "void_reaver_pounding", encounterId = "void_reaver", abilityId = "pounding", events = CAST_OR_AURA_EVENTS, target = "any", precision = "exact_cast", priority = "personal_danger", mainText = "Pounding", detailText = "Melee/outside stack follow the damage plan.", cooldown = 10 },
     { id = "void_reaver_knock", encounterId = "void_reaver", abilityId = "knock_away", events = CAST_OR_AURA_EVENTS, target = "any", precision = "sequence", priority = "personal_danger", mainText = "Knock Away", detailText = "Tank threat reset risk. DPS watch threat.", cooldown = 8 },
     { id = "alar_quills", encounterId = "alar", abilityId = "flame_quills", events = CAST_EVENTS, target = "any", precision = "exact_cast", priority = "personal_lethal", mainText = "Flame Quills - shelter", detailText = "Get behind line-of-sight now.", cooldown = 15 },

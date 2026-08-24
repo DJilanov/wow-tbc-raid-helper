@@ -127,11 +127,71 @@ local function addBossSectionTabs(addon, parent, y, encounter, selectedSection)
     }, "boss.guide", selectedSection)
 end
 
+local function bossLootSourceMatches(source, encounter)
+    if not source or not encounter or not source.encounterId then
+        return false
+    end
+    local sourceId = tostring(source.encounterId)
+    if sourceId == tostring(encounter.id) then
+        return true
+    end
+    for _, alias in ipairs(encounter.aliases or {}) do
+        if sourceId == tostring(alias) then
+            return true
+        end
+    end
+    return false
+end
+
+local function findBossLootRowsFallback(encounter, limit)
+    local rows = {}
+    if not encounter or not Addon.lootByItemId then
+        return rows
+    end
+    for itemId, intel in pairs(Addon.lootByItemId or {}) do
+        for _, source in ipairs(intel.sources or {}) do
+            if bossLootSourceMatches(source, encounter) then
+                table.insert(rows, {
+                    itemId = itemId,
+                    itemName = intel.name,
+                    itemLink = intel.itemLink,
+                    quality = intel.quality,
+                    source = source,
+                    label = intel.name or ("Item " .. tostring(itemId)),
+                    detail = tostring(source.sourceName or source.statisticBossName or encounter.name) .. " / expected " .. (source.dropRate and string.format("%.2f%%", tonumber(source.dropRate) or 0) or "unknown"),
+                    state = "muted",
+                    routeId = "tools.lootdecision",
+                    params = { itemId = itemId },
+                })
+                break
+            end
+        end
+    end
+    table.sort(rows, function(left, right)
+        return tostring(left.itemName) < tostring(right.itemName)
+    end)
+    limit = limit or #rows
+    while #rows > limit do
+        table.remove(rows)
+    end
+    return rows
+end
+
 local function addBossLoot(parent, encounter, y)
     y = addHeader(parent, "Loot", y)
     local rows = Addon.GetEncounterLootRows and Addon:GetEncounterLootRows(encounter, 40) or {}
     if #rows == 0 then
-        return addWrapped(parent, "No mapped loot table rows for this boss yet.", y, "GameFontDisable")
+        rows = findBossLootRowsFallback(encounter, 40)
+    end
+    if #rows == 0 then
+        local loadedCount = 0
+        for _ in pairs(Addon.lootByItemId or {}) do
+            loadedCount = loadedCount + 1
+        end
+        if loadedCount == 0 then
+            return addWrapped(parent, "Loot table data is not loaded. Check Data\\LootTables.lua in the addon file list, then /reload.", y, "GameFontDisable")
+        end
+        return addWrapped(parent, "No mapped loot table rows for " .. tostring(encounter and encounter.name or "this boss") .. " (" .. tostring(encounter and encounter.id or "unknown") .. "). Loaded loot items: " .. tostring(loadedCount) .. ".", y, "GameFontDisable")
     end
     local width = contentWidth(parent)
     for index, row in ipairs(rows) do

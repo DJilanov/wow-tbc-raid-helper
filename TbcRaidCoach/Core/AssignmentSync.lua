@@ -247,15 +247,19 @@ local function timerQuorumKey(values)
     }, ":")
 end
 
+local function defaultGroupCommChannel()
+    return Utils.GetDefaultAddonCommChannel and Utils.GetDefaultAddonCommChannel() or nil
+end
+
 function Addon:SendComm(message, channel, target)
     if not channel then
-        if IsInRaid and IsInRaid() then
-            channel = "RAID"
-        elseif IsInGroup and IsInGroup() then
-            channel = "PARTY"
-        else
-            return false
-        end
+        channel = defaultGroupCommChannel()
+    elseif Utils.IsPvPInstance and Utils.IsPvPInstance() and (channel == "RAID" or channel == "PARTY" or channel == "INSTANCE_CHAT") then
+        return false
+    end
+
+    if not channel then
+        return false
     end
 
     if C_ChatInfo and C_ChatInfo.SendAddonMessage then
@@ -288,8 +292,11 @@ function Addon:InferAssignmentType(encounterRole, position, customText)
 end
 
 function Addon:BroadcastHello()
+    if not defaultGroupCommChannel() then
+        return false
+    end
     local context = self:BuildPlayerContext()
-    self:SendComm(encodeKV("HELLO", {
+    return self:SendComm(encodeKV("HELLO", {
         version = self.version,
         data = self.dataVersion,
         role = context.mainRole,
@@ -447,17 +454,20 @@ function Addon:RequestEncounterTimerSync()
     if self:GetSetting("timerSync") == false then
         return false
     end
+    if not defaultGroupCommChannel() then
+        return false
+    end
     local store = ensureTimerSyncState(self)
     local now = GetTime and GetTime() or 0
     if now - (store.lastRequestAt or 0) < 10 then
         return false
     end
-    store.lastRequestAt = now
     local encounter = self.GetActiveEncounter and self:GetActiveEncounter() or nil
     local sent = self:SendComm(encodeKV("TIMER_REQ", {
         encounter = encounter and encounter.id or "",
     }))
     if sent then
+        store.lastRequestAt = now
         recordTimerSyncEvent(self, "Sync requested", "Asked distributed helper clients for active timers; raid leader is deprioritized.", "selected")
     end
     return sent
@@ -466,6 +476,9 @@ end
 function Addon:RequestItemCacheSync(limit)
     if not self.GetPendingItemCacheIds then
         return false, "Cache resolver is not loaded."
+    end
+    if not defaultGroupCommChannel() then
+        return false, "Cache sync needs a party or raid with updated addon clients."
     end
     local store = ensureItemCacheSyncState(self)
     local current = GetTime and GetTime() or 0

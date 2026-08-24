@@ -50,6 +50,15 @@ local function formatSeconds(seconds)
     return string.format("%.1fs", seconds)
 end
 
+local function formatSignedSeconds(seconds)
+    seconds = tonumber(seconds)
+    if not seconds then
+        return "?"
+    end
+    local sign = seconds > 0 and "+" or ""
+    return sign .. formatSeconds(math.abs(seconds))
+end
+
 local function resolveEncounter(addon, encounterOrId)
     if type(encounterOrId) == "table" then
         return encounterOrId
@@ -505,12 +514,15 @@ function Addon:GetPostPullTimerAccuracyRows(encounterOrId, limit)
         if timedAbility(ability) then
             local bucket = byAbility[tostring(ability.id)]
             local observed = self.GetObservedTimerForAbility and self:GetObservedTimerForAbility(encounter, ability) or nil
+            local drift = self.GetEncounterTimerDriftSummary and self:GetEncounterTimerDriftSummary(encounter, ability.id) or nil
+            local driftCount = tonumber(drift and drift.count) or 0
+            local driftDetail = driftCount > 0 and (" / drift avg " .. formatSeconds(drift.avgAbsDrift) .. ", last " .. formatSignedSeconds(drift.lastDrift)) or ""
             table.insert(rows, routeRow(
                 tostring(ability.name or ability.id),
-                "evidence " .. tostring(bucket and bucket.count or 0) .. " / learned " .. tostring(observed and (observed.avgInterval and ("avg " .. formatSeconds(observed.avgInterval)) or observed.remaining and ("next " .. formatSeconds(observed.remaining))) or "none") .. " / guide " .. tostring(ability.timing or ability.cooldown or ability.frequency or "scaffold"),
+                "evidence " .. tostring(bucket and bucket.count or 0) .. " / learned " .. tostring(observed and (observed.avgInterval and ("avg " .. formatSeconds(observed.avgInterval)) or observed.remaining and ("next " .. formatSeconds(observed.remaining))) or "none") .. driftDetail .. " / guide " .. tostring(ability.timing or ability.cooldown or ability.frequency or "scaffold"),
                 "tools.timercalibration",
                 { encounterId = encounter.id, raidId = encounter.raidId },
-                bucket and "expanded" or "selected"
+                driftCount > 0 and ((tonumber(drift.avgAbsDrift) or 0) > 6 and "danger" or "expanded") or (bucket and "expanded" or "selected")
             ))
             if limit and #rows >= limit then
                 return rows

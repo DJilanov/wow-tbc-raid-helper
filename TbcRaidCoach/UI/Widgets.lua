@@ -1000,6 +1000,39 @@ function UI.SavePosition(frame, target)
     target.yOfs = yOfs
 end
 
+local function clampSize(value, minValue, maxValue)
+    value = tonumber(value)
+    if not value then
+        return nil
+    end
+    if minValue then
+        value = math.max(minValue, value)
+    end
+    if maxValue then
+        value = math.min(maxValue, value)
+    end
+    return value
+end
+
+function UI.PositionAndSizeFromSaved(frame, position, size, fallbackPoint, x, y, fallbackWidth, fallbackHeight, minWidth, minHeight, maxWidth, maxHeight)
+    if not frame then
+        return
+    end
+    frame:SetSize(
+        clampSize(size and size.width, minWidth, maxWidth) or fallbackWidth or minWidth or 300,
+        clampSize(size and size.height, minHeight, maxHeight) or fallbackHeight or minHeight or 200
+    )
+    UI.PositionFromSaved(frame, position, fallbackPoint, x, y)
+end
+
+function UI.SaveSize(frame, target)
+    if not frame or not target then
+        return
+    end
+    target.width = math.floor((frame:GetWidth() or 0) + 0.5)
+    target.height = math.floor((frame:GetHeight() or 0) + 0.5)
+end
+
 function UI.MakeMovable(frame, saveCallback)
     frame:SetMovable(true)
     frame:EnableMouse(true)
@@ -1014,4 +1047,237 @@ function UI.MakeMovable(frame, saveCallback)
             saveCallback(self)
         end
     end)
+end
+
+local resizeHandlePoints = {
+    "TOP",
+    "BOTTOM",
+    "LEFT",
+    "RIGHT",
+    "TOPLEFT",
+    "TOPRIGHT",
+    "BOTTOMLEFT",
+    "BOTTOMRIGHT",
+}
+
+local defaultResizeHandlePoints = {
+    "BOTTOMLEFT",
+    "BOTTOMRIGHT",
+}
+
+local function selectedResizeHandlePoints(handles)
+    if type(handles) == "table" then
+        return handles
+    elseif handles == "all" then
+        return resizeHandlePoints
+    end
+    return defaultResizeHandlePoints
+end
+
+local function positionResizeHandle(handle, owner, point, edgeSize, cornerSize)
+    if point == "TOP" then
+        handle:SetPoint("TOPLEFT", owner, "TOPLEFT", cornerSize, edgeSize / 2)
+        handle:SetPoint("TOPRIGHT", owner, "TOPRIGHT", -cornerSize, edgeSize / 2)
+        handle:SetHeight(edgeSize)
+    elseif point == "BOTTOM" then
+        handle:SetPoint("BOTTOMLEFT", owner, "BOTTOMLEFT", cornerSize, -edgeSize / 2)
+        handle:SetPoint("BOTTOMRIGHT", owner, "BOTTOMRIGHT", -cornerSize, -edgeSize / 2)
+        handle:SetHeight(edgeSize)
+    elseif point == "LEFT" then
+        handle:SetPoint("TOPLEFT", owner, "TOPLEFT", -edgeSize / 2, -cornerSize)
+        handle:SetPoint("BOTTOMLEFT", owner, "BOTTOMLEFT", -edgeSize / 2, cornerSize)
+        handle:SetWidth(edgeSize)
+    elseif point == "RIGHT" then
+        handle:SetPoint("TOPRIGHT", owner, "TOPRIGHT", edgeSize / 2, -cornerSize)
+        handle:SetPoint("BOTTOMRIGHT", owner, "BOTTOMRIGHT", edgeSize / 2, cornerSize)
+        handle:SetWidth(edgeSize)
+    else
+        handle:SetPoint(point, owner, point, 0, 0)
+        handle:SetSize(cornerSize, cornerSize)
+    end
+end
+
+local function createResizeGripArtwork(handle, point)
+    if point ~= "BOTTOMLEFT" and point ~= "BOTTOMRIGHT" then
+        return
+    end
+    local right = point == "BOTTOMRIGHT"
+    local line1 = createColorTexture(handle, "OVERLAY", UI.Theme.arcane, 0.72)
+    local line2 = createColorTexture(handle, "OVERLAY", UI.Theme.arcane, 0.5)
+    local line3 = createColorTexture(handle, "OVERLAY", UI.Theme.arcane, 0.72)
+    local line4 = createColorTexture(handle, "OVERLAY", UI.Theme.arcane, 0.5)
+    if right then
+        line1:SetPoint("BOTTOMRIGHT", handle, "BOTTOMRIGHT", -1, 1)
+        line2:SetPoint("BOTTOMRIGHT", handle, "BOTTOMRIGHT", -1, 5)
+        line3:SetPoint("BOTTOMRIGHT", handle, "BOTTOMRIGHT", -1, 1)
+        line4:SetPoint("BOTTOMRIGHT", handle, "BOTTOMRIGHT", -5, 1)
+    else
+        line1:SetPoint("BOTTOMLEFT", handle, "BOTTOMLEFT", 1, 1)
+        line2:SetPoint("BOTTOMLEFT", handle, "BOTTOMLEFT", 1, 5)
+        line3:SetPoint("BOTTOMLEFT", handle, "BOTTOMLEFT", 1, 1)
+        line4:SetPoint("BOTTOMLEFT", handle, "BOTTOMLEFT", 5, 1)
+    end
+    line1:SetSize(10, 1)
+    line2:SetSize(6, 1)
+    line3:SetSize(1, 10)
+    line4:SetSize(1, 6)
+    handle._trcResizeLines = { line1, line2, line3, line4 }
+end
+
+local function setResizeGripActive(handle, active)
+    if not handle or not handle._trcResizeLines then
+        return
+    end
+    local primary = active and UI.Theme.gold or UI.Theme.arcane
+    local secondary = active and UI.Theme.fel or UI.Theme.arcane
+    local primaryAlpha = active and 0.95 or 0.72
+    local secondaryAlpha = active and 0.72 or 0.5
+    for index, line in ipairs(handle._trcResizeLines) do
+        local color = (index == 1 or index == 3) and primary or secondary
+        local alpha = (index == 1 or index == 3) and primaryAlpha or secondaryAlpha
+        line:SetVertexColor(color.r, color.g, color.b, alpha)
+    end
+end
+
+function UI.MakeResizable(frame, options)
+    if not frame or frame._trcResizable then
+        return
+    end
+    frame._trcResizable = true
+    options = options or {}
+
+    local minWidth = options.minWidth or 220
+    local minHeight = options.minHeight or 120
+    local maxWidth = options.maxWidth or 900
+    local maxHeight = options.maxHeight or 700
+    local edgeSize = options.edgeSize or 12
+    local cornerSize = options.cornerSize or 18
+    local handlePoints = selectedResizeHandlePoints(options.handles)
+
+    if frame.SetResizable then
+        frame:SetResizable(true)
+    end
+    if frame.SetResizeBounds then
+        frame:SetResizeBounds(minWidth, minHeight, maxWidth, maxHeight)
+    else
+        if frame.SetMinResize then
+            frame:SetMinResize(minWidth, minHeight)
+        end
+        if frame.SetMaxResize then
+            frame:SetMaxResize(maxWidth, maxHeight)
+        end
+    end
+    if frame.SetClampedToScreen then
+        frame:SetClampedToScreen(true)
+    end
+
+    local function stopSizing(handle)
+        if handle then
+            handle:SetScript("OnUpdate", nil)
+            setResizeGripActive(handle, false)
+        end
+        if not frame._trcIsResizing then
+            return
+        end
+        frame._trcIsResizing = nil
+        if frame.StopMovingOrSizing then
+            frame:StopMovingOrSizing()
+        end
+        if options.saveCallback then
+            options.saveCallback(frame)
+        end
+        if options.onResizeStop then
+            options.onResizeStop(frame)
+        end
+    end
+
+    local function anchorForBottomResize(point)
+        local top = frame:GetTop()
+        if not top then
+            return
+        end
+        if point == "BOTTOMLEFT" then
+            local right = frame:GetRight()
+            if right then
+                frame:ClearAllPoints()
+                frame:SetPoint("TOPRIGHT", UIParent, "BOTTOMLEFT", right, top)
+            end
+        else
+            local left = frame:GetLeft()
+            if left then
+                frame:ClearAllPoints()
+                frame:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+            end
+        end
+    end
+
+    local function startSizingFromGrip(handle, point)
+        local cursorX, cursorY = GetCursorPosition()
+        handle._trcStartCursorX = cursorX
+        handle._trcStartCursorY = cursorY
+        handle._trcStartWidth = frame:GetWidth() or minWidth
+        handle._trcStartHeight = frame:GetHeight() or minHeight
+        frame._trcIsResizing = true
+        anchorForBottomResize(point)
+        handle:SetScript("OnUpdate", function(grip)
+            if IsMouseButtonDown and not IsMouseButtonDown("LeftButton") then
+                stopSizing(grip)
+                return
+            end
+            local x, y = GetCursorPosition()
+            local scale = frame:GetEffectiveScale() or 1
+            local deltaX = (x - (grip._trcStartCursorX or x)) / scale
+            local deltaY = (y - (grip._trcStartCursorY or y)) / scale
+            local width
+            if point == "BOTTOMLEFT" then
+                width = (grip._trcStartWidth or minWidth) - deltaX
+            else
+                width = (grip._trcStartWidth or minWidth) + deltaX
+            end
+            local height = (grip._trcStartHeight or minHeight) - deltaY
+            frame:SetSize(
+                clampSize(width, minWidth, maxWidth) or minWidth,
+                clampSize(height, minHeight, maxHeight) or minHeight
+            )
+        end)
+    end
+
+    frame._trcResizeHandles = frame._trcResizeHandles or {}
+    for _, point in ipairs(handlePoints) do
+        local handle = CreateFrame("Frame", nil, frame)
+        handle:EnableMouse(true)
+        handle:SetFrameLevel((frame:GetFrameLevel() or 1) + 8)
+        positionResizeHandle(handle, frame, point, edgeSize, cornerSize)
+        createResizeGripArtwork(handle, point)
+        handle:SetScript("OnEnter", function(self)
+            setResizeGripActive(self, true)
+        end)
+        handle:SetScript("OnLeave", function(self)
+            if not frame._trcIsResizing then
+                setResizeGripActive(self, false)
+            end
+        end)
+        handle:SetScript("OnMouseDown", function(self, button)
+            if button ~= "LeftButton" then
+                return
+            end
+            setResizeGripActive(self, true)
+            if point == "BOTTOMLEFT" or point == "BOTTOMRIGHT" then
+                startSizingFromGrip(self, point)
+            elseif frame.StartSizing then
+                frame._trcIsResizing = true
+                frame:StartSizing(point)
+            end
+        end)
+        handle:SetScript("OnMouseUp", function(self)
+            stopSizing(self)
+        end)
+        frame._trcResizeHandles[point] = handle
+    end
+
+    if options.onResize then
+        frame:HookScript("OnSizeChanged", function(self, width, height)
+            options.onResize(self, width, height)
+        end)
+    end
 end

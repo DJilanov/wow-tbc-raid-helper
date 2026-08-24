@@ -10,7 +10,7 @@ Important: this project came from a very long chat, so old compacted session res
 Product:
 - Visible addon name: DJ TBC Raid Assistant.
 - Internal addon folder/global/SavedVariables remain TbcRaidCoach for compatibility.
-- Current addon version in repo: 1.49.9.
+- Current addon version in repo: 1.50.0.
 - Target game folder: /Applications/World of Warcraft/_anniversary_/Interface/AddOns/TbcRaidCoach
 - build.sh reports this folder is symlinked to the repo, so after edits run ./build.sh and then /reload in WoW.
 
@@ -36,6 +36,7 @@ Recent critical fixes:
 - 1.49.7 added `/coach healers`, a live healer mana panel with last 5 observed casts, visible mana, inferred mana-potion cooldowns, manual healer include/exclude commands, and once-per-pull 75/50/25 average healer mana alerts.
 - 1.49.8 refined the healer mana panel's last-cast column to icon-first spell history: five spell icons with small seconds badges and hover tooltips for full spell names/exact timing.
 - 1.49.9 split item cache misses by source, suppresses gear/gem-only raid-start cache warnings, logs capped unresolved ID details, and adds peer name/icon sync via `/coach cache sync` plus the cache page Sync Missing button.
+- 1.50.0 release polish added compact glass meter panels with healer/DPS modes, throughput and mana-runway columns, draggable overlay buttons, resize-friendly adaptive columns, integrated timer warnings, broader boss timer calibration, trash-farm fairness tracking, faster Today/Raids/More navigation, and boss-guide loot fallbacks.
 - Old SavedVariables may still contain polluted recorder rows from before these fixes. Do not treat old rows as clean evidence without auditing timestamps/context.
 
 Useful debug/audit commands:
@@ -76,5 +77,5 @@ Verification expectation:
 Short paste version:
 
 ```text
-Use /Users/dimitarjilanov/work/wow-tbc-raid-helper. Ignore stale compacted chat summaries; inspect repo files directly. Addon visible name is DJ TBC Raid Assistant, internal folder/global/SavedVariables stay TbcRaidCoach. Current version is 1.49.9. Read HANDOFF.md and TbcRaidCoach/FUNCTIONALITY_MAP.md first. After edits run Lua parse and ./build.sh. The WoW AddOns folder is symlinked to this repo, then I will /reload in game.
+Use /Users/dimitarjilanov/work/wow-tbc-raid-helper. Ignore stale compacted chat summaries; inspect repo files directly. Addon visible name is DJ TBC Raid Assistant, internal folder/global/SavedVariables stay TbcRaidCoach. Current version is 1.50.0. Read HANDOFF.md and TbcRaidCoach/FUNCTIONALITY_MAP.md first. After edits run Lua parse and ./build.sh. The WoW AddOns folder is symlinked to this repo, then I will /reload in game.
 ```

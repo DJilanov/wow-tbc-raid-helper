@@ -370,6 +370,7 @@ Included MVP features:
 - 1.49.7 healer mana monitor: `/coach healers` opens a live healer panel with average mana, icon-first last 5 observed casts, inferred mana-potion cooldowns, manual healer include/exclude commands, and once-per-pull 75/50/25 average mana alerts.
 - 1.49.8 healer cast-history UX: the live healer panel now renders last casts as spell icons with seconds badges and hover tooltips instead of a text-heavy cast list.
 - 1.49.9 item-cache UX: `/coach cache` now shows unresolved IDs by source, suppresses gear/gem-only raid-start warnings, and `/coach cache sync` asks updated group members for addon-local item/gem names/icons.
+- 1.50.0 release polish: compact glass meter panels with healer/DPS modes, throughput and mana-runway columns, draggable overlay buttons, resize-friendly adaptive columns, integrated timer warnings, broader boss timer calibration, trash-farm fairness tracking, faster Today/Raids/More navigation, and boss-guide loot fallbacks.
 - Health check and compatibility mode for DBM/BigWigs users.
 - Support report, UI reset, direct install script, and release zip script for testing and packaging.
 

@@ -2,7 +2,7 @@
 
 This file is a compact developer handoff for future context compaction. It summarizes what the addon currently does, where each feature lives, which saved data it owns, and the safest extension points.
 
-Current addon version: `1.49.9`.
+Current addon version: `1.50.0`.
 
 ## Product Summary
 
@@ -172,6 +172,7 @@ Important commands:
 - `/coach deathchain <player>` opens death-chain analysis.
 - `/coach cooldowns <boss>` opens cooldown ledger; `/coach cooldowns plan <boss> <cooldown> <note>` adds a plan row.
 - `/coach trashroute <raid>` opens trash route notes.
+- `/coach trashfarm <start|scan|run|end|sr|clearsr|award|mark|heart|export>` opens and manages the BT trash-farm tracker for SR lockouts, marks, Hearts, comp, and fair run spread.
 - `/coach pulldiscipline break <note>` starts a break; `/coach pulldiscipline endbreak` ends it.
 - `/coach strategyapproval approve <raid> <note>` approves current tactics and assignments.
 - `/coach signupforecast <raid> <names/classes>` saves a compact signup forecast.
@@ -645,6 +646,7 @@ Tools routes:
 - `tools.deathchain` with optional `{ playerName }`
 - `tools.cooldowns` with optional `{ encounterId }`
 - `tools.trashroute` with optional `{ raidId }`
+- `tools.trashfarm`
 - `tools.pulldiscipline`
 - `tools.strategyapproval` with optional `{ raidId }`
 - `tools.signupforecast` with optional `{ raidId }`
@@ -1030,6 +1032,7 @@ Design intent:
 - The 1.49.7 assistant group adds the healer mana monitor. It tracks role-assigned or observed healers, last 5 observed casts, visible raid/party mana, inferred mana-potion cooldowns, and once-per-pull 75/50/25 average mana alerts, with optional raid-warning broadcast by leader/assistant.
 - The 1.49.8 assistant group refines the healer mana panel's cast history to icon-first display: five spell icons with small seconds badges and hover tooltips for full spell names and exact timing.
 - The 1.49.9 assistant group makes item-cache warnings actionable. The cache resolver now logs unresolved IDs by source, keeps gear/gem-only misses out of raid-start warnings, stores local/synced display-name fallbacks, and adds `/coach cache sync` plus a Sync Missing cache-page button.
+- The 1.50.0 assistant group focuses the live raid surfaces for release: compact glass meter UI with adaptive columns and resize handles, healer/DPS views with throughput and mana runway, draggable overlay buttons, integrated boss-timer warnings, broader phase timer calibration across TBC raids, trash-farm fairness tracking, faster Today/Raids/More navigation, and robust boss-guide loot fallbacks.
 - The 1.36.0 assistant group makes Raid Memory sessions raid-strict: sessions require a supported raid plus at least 10 recorded raid members, legacy party-sized or continent-labeled records are hidden from recorded raid history and attendance, and session names normalize to registered raid names.
 - The 1.37.0 assistant group upgrades player UX: `/coach memory` player rows become a searchable/filterable/sortable visual raider index, and player profiles become fixed-left dossiers with tabbed right-side pages for overview, hoverable gear, loot, attendance, rolls, and notes.
 - The 1.37.1 assistant group explicitly wires the main encyclopedia header close button through `Addon:CloseEncyclopedia()` so the `X`, minimap toggle-close, and tooltip/focus cleanup use the same close path.

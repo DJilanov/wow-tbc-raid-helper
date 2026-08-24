@@ -50,7 +50,7 @@ Addon:RegisterEncounter({
         {
             id = "burn",
             name = "Burn",
-            spellIds = { 46394 },
+            spellIds = { 46394, 45141 },
             priority = "personal_lethal",
             duration = 60,
             normalText = "Burn - move to lane",

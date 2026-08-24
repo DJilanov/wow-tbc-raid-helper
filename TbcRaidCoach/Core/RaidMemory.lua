@@ -906,6 +906,371 @@ local function isDisplayableRaidSession(addon, session)
     return sessionPlayerCount(session) >= MIN_RECORDED_RAID_PLAYERS
 end
 
+local RAID_MEMORY_INDEX_MAX_AGE = 8
+
+local function runtimeTimestamp()
+    return GetTime and GetTime() or now()
+end
+
+local function invalidateRaidMemoryCache(addon, reason)
+    addon.raidMemoryCacheRevision = (addon.raidMemoryCacheRevision or 0) + 1
+    addon.raidMemoryCacheInvalidatedBy = reason
+    addon.raidMemoryIndex = nil
+end
+
+local function raidMemorySignature(memory)
+    return table.concat({
+        tostring(#(memory.sessionOrder or {})),
+        tostring(#(memory.lootOrder or {})),
+        tostring(#(memory.rollOrder or {})),
+        tostring(#(memory.wishlistOrder or {})),
+        tostring(#(memory.bossKillOrder or {})),
+    }, ":")
+end
+
+local function calculateSessionSummary(addon, session, lootCount)
+    if not session then
+        return nil
+    end
+
+    ensureSessionTracking(session)
+    local attempts = 0
+    local bossKills = 0
+    for _, attempt in pairs(session.attempts or {}) do
+        attempts = attempts + (attempt.attempts or 0)
+    end
+    for _, count in pairs(session.kills or {}) do
+        bossKills = bossKills + (tonumber(count) or 0)
+    end
+
+    local startAt = session.firstMobKillAt or session.startedAt
+    local endAt = session.lastBossKillAt or session.endedAt or session.lastSeenAt
+    local clearDuration
+    if startAt and endAt and endAt >= startAt then
+        clearDuration = endAt - startAt
+    end
+
+    if lootCount == nil then
+        lootCount = 0
+        local memory = ensureMemory(addon)
+        for _, lootKey in ipairs(session.lootOrder or {}) do
+            local entry = memory.lootLog[lootKey]
+            if entry and isCountedEpicLootAward(addon, entry) then
+                lootCount = lootCount + 1
+            end
+        end
+    end
+
+    return {
+        id = session.id,
+        instanceName = session.instanceName,
+        raidId = session.raidId,
+        startedAt = session.startedAt,
+        endedAt = session.endedAt,
+        firstMobKillAt = session.firstMobKillAt,
+        firstMobKillName = session.firstMobKillName,
+        lastBossKillAt = session.lastBossKillAt,
+        playerCount = sessionPlayerCount(session),
+        lootCount = lootCount or 0,
+        bossKills = bossKills,
+        attempts = attempts,
+        clearDuration = clearDuration,
+    }
+end
+
+local function copyIndexedRows(rows, limit)
+    local copy = {}
+    for index, row in ipairs(rows or {}) do
+        if limit and index > limit then
+            break
+        end
+        table.insert(copy, row)
+    end
+    return copy
+end
+
+local function ensureBossIndexRow(addon, rowsByBoss, encounterId, attempt, fallback)
+    if not encounterId then
+        return nil
+    end
+    local encounter = addon.GetEncounter and addon:GetEncounter(encounterId) or nil
+    local row = rowsByBoss[encounterId]
+    if not row then
+        row = {
+            encounterId = encounterId,
+            encounterName = (attempt and attempt.encounterName) or (fallback and fallback.encounterName) or (encounter and encounter.name) or encounterId,
+            raidId = (attempt and attempt.raidId) or (fallback and fallback.raidId) or (encounter and encounter.raidId),
+            raidName = (attempt and attempt.raidName) or (fallback and fallback.raidName) or (encounter and encounter.raidName),
+            attempts = 0,
+            kills = 0,
+            wipes = 0,
+            totalDuration = 0,
+            killDuration = 0,
+            bestKillDuration = nil,
+            lootCount = 0,
+        }
+        rowsByBoss[encounterId] = row
+    end
+    return row
+end
+
+local function ensureRaidMemoryIndex(addon, options)
+    options = options or {}
+    local memory = ensureMemory(addon)
+    local signature = raidMemorySignature(memory)
+    local revision = addon.raidMemoryCacheRevision or 0
+    local timestamp = runtimeTimestamp()
+    local maxAge = options.maxAge or RAID_MEMORY_INDEX_MAX_AGE
+    local cached = addon.raidMemoryIndex
+    if cached
+        and cached.signature == signature
+        and cached.revision == revision
+        and timestamp - (cached.builtAt or 0) <= maxAge
+    then
+        return cached
+    end
+
+    local buildStartedAt = debugprofilestop and debugprofilestop() or (runtimeTimestamp() * 1000)
+    local index = {
+        builtAt = timestamp,
+        signature = signature,
+        revision = revision,
+        sessions = {},
+        sessionsById = {},
+        sessionsByRaid = {},
+        summaries = {},
+        raidStats = {},
+        sessionLootCounts = {},
+        playerSessionCounts = {},
+        playerLoot = {},
+        itemWinners = {},
+        dropCountsByEncounter = {},
+        bossFarmRows = {},
+        lootFairnessRows = {},
+        totalDisplayableSessions = 0,
+        totalLoot = 0,
+    }
+
+    local bossRowsByEncounter = {}
+    for orderIndex = #(memory.sessionOrder or {}), 1, -1 do
+        local sessionId = memory.sessionOrder[orderIndex]
+        local session = memory.sessions[sessionId]
+        if isDisplayableRaidSession(addon, session) then
+            ensureSessionTracking(session)
+            index.totalDisplayableSessions = index.totalDisplayableSessions + 1
+            table.insert(index.sessions, session)
+            index.sessionsById[session.id] = session
+
+            local raidId = session.raidId
+            if raidId then
+                index.sessionsByRaid[raidId] = index.sessionsByRaid[raidId] or {}
+                table.insert(index.sessionsByRaid[raidId], session)
+            end
+
+            for _, playerKey in ipairs(session.playerOrder or {}) do
+                index.playerSessionCounts[playerKey] = (index.playerSessionCounts[playerKey] or 0) + 1
+            end
+
+            for _, encounterId in ipairs(session.attemptOrder or {}) do
+                local attempt = session.attempts and session.attempts[encounterId]
+                if attempt then
+                    local row = ensureBossIndexRow(addon, bossRowsByEncounter, encounterId, attempt)
+                    row.attempts = row.attempts + (attempt.attempts or 0)
+                    row.kills = row.kills + (attempt.kills or 0)
+                    row.wipes = row.wipes + (attempt.wipes or 0)
+                    row.totalDuration = row.totalDuration + (attempt.totalDuration or 0)
+                    row.killDuration = row.killDuration + (attempt.killDuration or 0)
+                    if attempt.bestKillDuration and (not row.bestKillDuration or attempt.bestKillDuration < row.bestKillDuration) then
+                        row.bestKillDuration = attempt.bestKillDuration
+                    end
+                end
+            end
+        end
+    end
+
+    for indexInOrder = #(memory.lootOrder or {}), 1, -1 do
+        local lootKey = memory.lootOrder[indexInOrder]
+        local entry = memory.lootLog[lootKey]
+        if entry and isCountedEpicLootAward(addon, entry) then
+            index.totalLoot = index.totalLoot + 1
+            if entry.sessionId then
+                index.sessionLootCounts[entry.sessionId] = (index.sessionLootCounts[entry.sessionId] or 0) + 1
+            end
+            if entry.playerKey then
+                index.playerLoot[entry.playerKey] = index.playerLoot[entry.playerKey] or {}
+                table.insert(index.playerLoot[entry.playerKey], entry)
+            end
+            if entry.itemId and entry.playerKey then
+                local itemId = tonumber(entry.itemId)
+                if itemId then
+                    local winners = index.itemWinners[itemId] or {}
+                    local winner = winners[entry.playerKey]
+                    if winner then
+                        winner.count = (winner.count or 1) + 1
+                        winner.firstTimestamp = math.min(winner.firstTimestamp or entry.timestamp or 0, entry.timestamp or winner.firstTimestamp or 0)
+                    else
+                        winners[entry.playerKey] = {
+                            playerKey = entry.playerKey,
+                            playerName = entry.playerName,
+                            timestamp = entry.timestamp,
+                            firstTimestamp = entry.timestamp,
+                            itemLink = entry.itemLink,
+                            bossName = entry.bossName,
+                            raidName = entry.raidName,
+                            count = 1,
+                        }
+                    end
+                    index.itemWinners[itemId] = winners
+                end
+            end
+            if entry.encounterId then
+                local row = ensureBossIndexRow(addon, bossRowsByEncounter, entry.encounterId, nil, {
+                    encounterName = entry.bossName,
+                    raidId = entry.raidId,
+                    raidName = entry.raidName,
+                })
+                row.lootCount = (row.lootCount or 0) + 1
+                row.lootByItem = row.lootByItem or {}
+                local itemName = tostring(entry.itemName or entry.itemLink or entry.itemId or "Unknown item")
+                row.lootByItem[itemName] = (row.lootByItem[itemName] or 0) + 1
+
+                local itemId = tonumber(entry.itemId)
+                if itemId then
+                    index.dropCountsByEncounter[entry.encounterId] = index.dropCountsByEncounter[entry.encounterId] or {}
+                    index.dropCountsByEncounter[entry.encounterId][itemId] = (index.dropCountsByEncounter[entry.encounterId][itemId] or 0) + 1
+                end
+            end
+        end
+    end
+
+    for _, encounterId in ipairs(memory.bossKillOrder or {}) do
+        local bucket = memory.bossKills[encounterId]
+        if bucket then
+            local row = ensureBossIndexRow(addon, bossRowsByEncounter, encounterId, nil, bucket)
+            row.kills = math.max(row.kills or 0, tonumber(bucket.count) or 0)
+        end
+    end
+
+    for _, session in ipairs(index.sessions) do
+        local summary = calculateSessionSummary(addon, session, index.sessionLootCounts[session.id] or 0)
+        index.summaries[session.id] = summary
+        local raidId = session.raidId
+        local stats = raidId and index.raidStats[raidId] or nil
+        if raidId and not stats then
+            stats = {
+                sessions = 0,
+                bossKills = 0,
+                attempts = 0,
+                wipes = 0,
+                lootCount = 0,
+                totalClear = 0,
+                clearCount = 0,
+                bestClear = nil,
+                lastSummary = nil,
+            }
+            index.raidStats[raidId] = stats
+        end
+        if stats and summary then
+            stats.sessions = stats.sessions + 1
+            stats.bossKills = stats.bossKills + (summary.bossKills or 0)
+            stats.attempts = stats.attempts + (summary.attempts or 0)
+            stats.lootCount = stats.lootCount + (summary.lootCount or 0)
+            stats.lastSummary = stats.lastSummary or summary
+            if summary.clearDuration and summary.clearDuration > 0 then
+                stats.totalClear = stats.totalClear + summary.clearDuration
+                stats.clearCount = stats.clearCount + 1
+                if not stats.bestClear or summary.clearDuration < stats.bestClear then
+                    stats.bestClear = summary.clearDuration
+                end
+            end
+        end
+    end
+
+    for _, row in pairs(bossRowsByEncounter) do
+        if row.raidId and index.raidStats[row.raidId] then
+            index.raidStats[row.raidId].wipes = (index.raidStats[row.raidId].wipes or 0) + (row.wipes or 0)
+        end
+        if row.lootByItem then
+            for itemName, count in pairs(row.lootByItem) do
+                if not row.topLoot or count > row.topLoot.count then
+                    row.topLoot = { itemName = itemName, count = count }
+                end
+            end
+        end
+        table.insert(index.bossFarmRows, row)
+    end
+    table.sort(index.bossFarmRows, function(left, right)
+        if (left.kills or 0) == (right.kills or 0) then
+            return tostring(left.encounterName) < tostring(right.encounterName)
+        end
+        return (left.kills or 0) > (right.kills or 0)
+    end)
+
+    for _, stats in pairs(index.raidStats) do
+        stats.avgClear = stats.clearCount > 0 and (stats.totalClear / stats.clearCount) or nil
+    end
+
+    for key, player in pairs(memory.players or {}) do
+        local attended = index.playerSessionCounts[key] or 0
+        if attended > 0 then
+            local lootCount = tonumber(player.lootCount) or 0
+            table.insert(index.lootFairnessRows, {
+                playerKey = key,
+                playerName = player.name or key,
+                displayName = player.displayName or shortName(key),
+                classFile = player.classFile,
+                attended = attended,
+                lootCount = lootCount,
+                lootPerRaid = lootCount / attended,
+                lastLootAt = player.lastLootAt,
+                lastLoot = player.lastLoot,
+                tag = player.tag,
+            })
+        end
+    end
+    table.sort(index.lootFairnessRows, function(left, right)
+        if left.lootPerRaid == right.lootPerRaid then
+            return left.attended > right.attended
+        end
+        return left.lootPerRaid < right.lootPerRaid
+    end)
+
+    addon.raidMemoryIndex = index
+    if addon.RecordProfilerProviderTiming then
+        local buildFinishedAt = debugprofilestop and debugprofilestop() or (runtimeTimestamp() * 1000)
+        addon:RecordProfilerProviderTiming("RaidMemoryIndex", buildFinishedAt - buildStartedAt, "sessions " .. tostring(#index.sessions) .. " / loot " .. tostring(index.totalLoot or 0))
+    end
+    return index
+end
+
+function Addon:InvalidateRaidMemoryCache(reason)
+    invalidateRaidMemoryCache(self, reason)
+end
+
+function Addon:GetRaidMemoryIndex(options)
+    return ensureRaidMemoryIndex(self, options)
+end
+
+function Addon:GetRaidMemoryRaidStats(raidId)
+    local index = ensureRaidMemoryIndex(self)
+    local stats = raidId and index.raidStats[raidId] or nil
+    if stats then
+        return stats
+    end
+    return {
+        sessions = 0,
+        bossKills = 0,
+        attempts = 0,
+        wipes = 0,
+        lootCount = 0,
+        totalClear = 0,
+        clearCount = 0,
+        bestClear = nil,
+        lastSummary = nil,
+        avgClear = nil,
+    }
+end
+
 local function markRaidMemorySessionEnded(session)
     if not session or session.endedAt then
         return
@@ -1088,6 +1453,9 @@ local function updateLootEntry(memory, entry, player, playerKey, session, detail
         refreshPlayerLootSummary(memory, oldPlayerKey)
     end
     refreshPlayerLootSummary(memory, playerKey)
+    if changed then
+        invalidateRaidMemoryCache(Addon, "loot update")
+    end
     return changed
 end
 
@@ -1354,6 +1722,7 @@ function Addon:GetCurrentRaidMemorySession()
     local currentRaidId = self.GetCurrentRaidId and self:GetCurrentRaidId() or nil
     if not currentRaidId or currentRaidId ~= session.raidId then
         markRaidMemorySessionEnded(session)
+        invalidateRaidMemoryCache(self, "session auto-ended")
         if self.charDB then
             self.charDB.currentRaidMemorySessionId = nil
         end
@@ -1369,18 +1738,12 @@ function Addon:GetCurrentRaidMemorySession()
 end
 
 function Addon:GetLastRaidMemorySession()
-    local memory = ensureMemory(self)
     local sessionId = self.charDB and self.charDB.currentRaidMemorySessionId
-    if sessionId and memory.sessions[sessionId] and isDisplayableRaidSession(self, memory.sessions[sessionId]) then
-        return memory.sessions[sessionId]
+    local index = ensureRaidMemoryIndex(self)
+    if sessionId and index.sessionsById[sessionId] then
+        return index.sessionsById[sessionId]
     end
-    for index = #memory.sessionOrder, 1, -1 do
-        local session = memory.sessions[memory.sessionOrder[index]]
-        if isDisplayableRaidSession(self, session) then
-            return session
-        end
-    end
-    return nil
+    return index.sessions[1]
 end
 
 function Addon:EnsureRaidMemorySession(options)
@@ -1435,6 +1798,7 @@ function Addon:EnsureRaidMemorySession(options)
     table.insert(memory.sessionOrder, sessionId)
     capListByKeys(memory.sessions, memory.sessionOrder, 60)
     self.charDB.currentRaidMemorySessionId = sessionId
+    invalidateRaidMemoryCache(self, "session created")
     return session
 end
 
@@ -1515,6 +1879,7 @@ function Addon:CaptureRaidMemoryUnitGear(unit, source)
     end
     player.lastGearCapturedAt = timestamp
     player.lastSeenAt = timestamp
+    invalidateRaidMemoryCache(self, "gear snapshot")
     return true, snapshot
 end
 
@@ -1692,6 +2057,7 @@ function Addon:RecordRaidMemoryMobKill(destGUID, destName)
     end
     session.lastMobKillAt = timestamp
     session.mobKills = (session.mobKills or 0) + 1
+    invalidateRaidMemoryCache(self, "mob kill")
     return true
 end
 
@@ -1783,6 +2149,7 @@ function Addon:RecordRaidMemoryPull(pull)
             end
         end
     end
+    invalidateRaidMemoryCache(self, "pull recorded")
     return true
 end
 
@@ -1828,6 +2195,7 @@ function Addon:RecordRaidMemoryBossKill(encounterOrId, encounterName, timestamp)
         session.lastBossKillAt = timestamp
         session.lastSeenAt = timestamp
     end
+    invalidateRaidMemoryCache(self, "boss kill")
     return true
 end
 
@@ -1849,17 +2217,9 @@ function Addon:GetRaidMemoryLootRngStats(itemId, source)
     local memory = ensureMemory(self)
     local bucket = memory.bossKills[source.encounterId]
     local killCount = bucket and tonumber(bucket.count) or 0
-    local firstTrackedKillAt = bucket and normalizeTimestamp(bucket.firstKilledAt) or nil
-    local dropCount = 0
-    for _, key in ipairs(memory.lootOrder or {}) do
-        local entry = memory.lootLog[key]
-        if entry and isCountedEpicLootAward(self, entry) and tonumber(entry.itemId) == itemId and entry.encounterId == source.encounterId then
-            local entryTimestamp = normalizeTimestamp(entry.timestamp)
-            if not firstTrackedKillAt or (entryTimestamp and entryTimestamp >= firstTrackedKillAt - 900) then
-                dropCount = dropCount + 1
-            end
-        end
-    end
+    local index = ensureRaidMemoryIndex(self)
+    local encounterDrops = index.dropCountsByEncounter[source.encounterId] or {}
+    local dropCount = encounterDrops[itemId] or 0
 
     local actualRate
     if killCount > 0 then
@@ -1890,6 +2250,7 @@ function Addon:EndRaidMemorySession()
     if self.charDB then
         self.charDB.currentRaidMemorySessionId = nil
     end
+    invalidateRaidMemoryCache(self, "session ended")
     return true
 end
 
@@ -1946,6 +2307,7 @@ function Addon:RecordRaidMemoryRoster(reason)
         self:QueueRaidMemoryGearScan(roster, false)
     end
 
+    invalidateRaidMemoryCache(self, "roster recorded")
     return roster
 end
 
@@ -2010,6 +2372,7 @@ function Addon:RecordRaidMemoryRoll(message)
     while #player.recentRolls > 30 do
         table.remove(player.recentRolls)
     end
+    invalidateRaidMemoryCache(self, "roll recorded")
     return true, entry
 end
 
@@ -2062,6 +2425,7 @@ function Addon:SetRaidMemoryTag(playerName, tag, note)
         player.note = nil
     end
     player.tagUpdatedAt = now()
+    invalidateRaidMemoryCache(self, "tag changed")
     return true, tag and (shortName(key) .. " marked " .. tagLabel(tag) .. ".") or (shortName(key) .. " tag cleared.")
 end
 
@@ -2205,6 +2569,7 @@ function Addon:RecordLootAward(details)
     if self.RecordLootDecisionReceipt then
         self:RecordLootDecisionReceipt(entry, "Award recorded from " .. tostring(source) .. "; confirm the final decision reason if this item was contested.", "Awarded")
     end
+    invalidateRaidMemoryCache(self, "loot recorded")
     return true, entry
 end
 
@@ -2341,6 +2706,9 @@ function Addon:NormalizeRaidMemoryLootHistory()
     memory.lootTrackingMode = "epic_awards_only"
     memory.epicLootCleanupRemoved = (memory.epicLootCleanupRemoved or 0) + removed
     memory.epicLootCleanupAt = now()
+    if removed > 0 then
+        invalidateRaidMemoryCache(self, "loot normalized")
+    end
     return removed
 end
 
@@ -2784,6 +3152,9 @@ function Addon:RecordGargulLootAward(award, source)
     })
     if entry then
         recordGargulCorrelation(self, award, entry, source or "gargul_award")
+        if self.RecordTrashFarmGargulAward then
+            self:RecordTrashFarmGargulAward(entry)
+        end
     end
     return changed, entry
 end
@@ -2957,27 +3328,13 @@ function Addon:GetLootRngComparisonRows(limit, encounterId, raidId)
 end
 
 function Addon:GetRaidMemorySessions(limit)
-    local memory = ensureMemory(self)
-    local sessions = {}
-    for index = #(memory.sessionOrder or {}), 1, -1 do
-        local session = memory.sessions[memory.sessionOrder[index]]
-        if isDisplayableRaidSession(self, session) then
-            table.insert(sessions, session)
-            if limit and #sessions >= limit then
-                break
-            end
-        end
-    end
-    return sessions
+    local index = ensureRaidMemoryIndex(self)
+    return copyIndexedRows(index.sessions, limit)
 end
 
 function Addon:GetRaidMemorySession(sessionId)
-    local memory = ensureMemory(self)
-    local session = sessionId and memory.sessions[sessionId] or nil
-    if isDisplayableRaidSession(self, session) then
-        return session
-    end
-    return nil
+    local index = ensureRaidMemoryIndex(self)
+    return sessionId and index.sessionsById[sessionId] or nil
 end
 
 function Addon:IsRecordedRaidMemorySession(session)
@@ -2996,38 +3353,8 @@ function Addon:GetRaidMemorySessionSummary(session)
         return nil
     end
 
-    ensureSessionTracking(session)
-    local attempts = 0
-    local bossKills = 0
-    for _, attempt in pairs(session.attempts or {}) do
-        attempts = attempts + (attempt.attempts or 0)
-    end
-    for _, count in pairs(session.kills or {}) do
-        bossKills = bossKills + (tonumber(count) or 0)
-    end
-
-    local startAt = session.firstMobKillAt or session.startedAt
-    local endAt = session.lastBossKillAt or session.endedAt or session.lastSeenAt
-    local clearDuration
-    if startAt and endAt and endAt >= startAt then
-        clearDuration = endAt - startAt
-    end
-
-    return {
-        id = session.id,
-        instanceName = session.instanceName,
-        raidId = session.raidId,
-        startedAt = session.startedAt,
-        endedAt = session.endedAt,
-        firstMobKillAt = session.firstMobKillAt,
-        firstMobKillName = session.firstMobKillName,
-        lastBossKillAt = session.lastBossKillAt,
-        playerCount = sessionPlayerCount(session),
-        lootCount = #(self:GetRaidMemorySessionLootEntries(session) or {}),
-        bossKills = bossKills,
-        attempts = attempts,
-        clearDuration = clearDuration,
-    }
+    local index = ensureRaidMemoryIndex(self)
+    return (session.id and index.summaries[session.id]) or calculateSessionSummary(self, session)
 end
 
 local function summarizePullReportDps(report)
@@ -3766,18 +4093,15 @@ function Addon:GetRaidMemoryPlayerProfile(playerName)
         }
     end
 
-    local memory = ensureMemory(self)
-    local totalSessions = 0
-    local attendedCount = 0
+    local index = ensureRaidMemoryIndex(self)
+    local totalSessions = index.totalDisplayableSessions or 0
+    local attendedCount = index.playerSessionCounts[key] or 0
     local attendedSessions = {}
     local missedSessions = {}
-    for index = #(memory.sessionOrder or {}), 1, -1 do
-        local session = memory.sessions[memory.sessionOrder[index]]
-        if isDisplayableRaidSession(self, session) then
-            totalSessions = totalSessions + 1
-            local summary = self:GetRaidMemorySessionSummary(session)
+    for _, session in ipairs(index.sessions or {}) do
+        local summary = session.id and index.summaries[session.id] or nil
+        if summary then
             if session.players and session.players[key] then
-                attendedCount = attendedCount + 1
                 table.insert(attendedSessions, summary)
             else
                 table.insert(missedSessions, summary)
@@ -3856,6 +4180,7 @@ function Addon:SetRaidMemoryWishlist(playerName, itemValue, note, priority)
         table.insert(player.wishlistOrder, tostring(itemId))
     end
     player.wishlist[tostring(itemId)] = entry
+    invalidateRaidMemoryCache(self, "wishlist changed")
     return true, shortName(key) .. " wants " .. tostring(itemName or itemId) .. "."
 end
 
@@ -3875,6 +4200,9 @@ function Addon:ClearRaidMemoryWishlist(playerName, itemValue)
     if player and player.wishlist then
         player.wishlist[tostring(itemId)] = nil
         removeListValue(player.wishlistOrder, tostring(itemId))
+    end
+    if entry then
+        invalidateRaidMemoryCache(self, "wishlist cleared")
     end
     return entry ~= nil, entry and (shortName(key) .. " wishlist cleared for " .. tostring(entry.itemName or itemId) .. ".") or "Wishlist entry not found."
 end
@@ -4053,140 +4381,13 @@ function Addon:GetRaidMemoryAttendanceRows(limit)
 end
 
 function Addon:GetRaidMemoryBossFarmRows(limit)
-    local memory = ensureMemory(self)
-    local byBoss = {}
-    local function ensureBossRow(encounterId, attempt, fallback)
-        if not encounterId then
-            return nil
-        end
-        local encounter = self.GetEncounter and self:GetEncounter(encounterId) or nil
-        local row = byBoss[encounterId]
-        if not row then
-            row = {
-                encounterId = encounterId,
-                encounterName = (attempt and attempt.encounterName) or (fallback and fallback.encounterName) or (encounter and encounter.name) or encounterId,
-                raidId = (attempt and attempt.raidId) or (fallback and fallback.raidId) or (encounter and encounter.raidId),
-                raidName = (attempt and attempt.raidName) or (fallback and fallback.raidName) or (encounter and encounter.raidName),
-                attempts = 0,
-                kills = 0,
-                wipes = 0,
-                totalDuration = 0,
-                killDuration = 0,
-                bestKillDuration = nil,
-                lootCount = 0,
-            }
-            byBoss[encounterId] = row
-        end
-        return row
-    end
-
-    for _, sessionId in ipairs(memory.sessionOrder or {}) do
-        local session = memory.sessions[sessionId]
-        if isDisplayableRaidSession(self, session) then
-            for _, encounterId in ipairs(session.attemptOrder or {}) do
-                local attempt = session.attempts and session.attempts[encounterId]
-                if attempt then
-                    local row = ensureBossRow(encounterId, attempt)
-                    row.attempts = row.attempts + (attempt.attempts or 0)
-                    row.kills = row.kills + (attempt.kills or 0)
-                    row.wipes = row.wipes + (attempt.wipes or 0)
-                    row.totalDuration = row.totalDuration + (attempt.totalDuration or 0)
-                    row.killDuration = row.killDuration + (attempt.killDuration or 0)
-                    if attempt.bestKillDuration and (not row.bestKillDuration or attempt.bestKillDuration < row.bestKillDuration) then
-                        row.bestKillDuration = attempt.bestKillDuration
-                    end
-                end
-            end
-        end
-    end
-
-    for _, encounterId in ipairs(memory.bossKillOrder or {}) do
-        local bucket = memory.bossKills[encounterId]
-        if bucket then
-            local row = ensureBossRow(encounterId, nil, bucket)
-            row.kills = math.max(row.kills or 0, tonumber(bucket.count) or 0)
-        end
-    end
-
-    for _, lootKey in ipairs(memory.lootOrder or {}) do
-        local entry = memory.lootLog[lootKey]
-        if entry and isCountedEpicLootAward(self, entry) and entry.encounterId then
-            local row = ensureBossRow(entry.encounterId, nil, {
-                encounterName = entry.bossName,
-                raidId = entry.raidId,
-                raidName = entry.raidName,
-            })
-            row.lootCount = (row.lootCount or 0) + 1
-            row.lootByItem = row.lootByItem or {}
-            local itemName = tostring(entry.itemName or entry.itemLink or entry.itemId or "Unknown item")
-            row.lootByItem[itemName] = (row.lootByItem[itemName] or 0) + 1
-        end
-    end
-
-    local rows = {}
-    for _, row in pairs(byBoss) do
-        if row.lootByItem then
-            for itemName, count in pairs(row.lootByItem) do
-                if not row.topLoot or count > row.topLoot.count then
-                    row.topLoot = { itemName = itemName, count = count }
-                end
-            end
-        end
-        table.insert(rows, row)
-    end
-    table.sort(rows, function(left, right)
-        if (left.kills or 0) == (right.kills or 0) then
-            return tostring(left.encounterName) < tostring(right.encounterName)
-        end
-        return (left.kills or 0) > (right.kills or 0)
-    end)
-    if limit and #rows > limit then
-        while #rows > limit do
-            table.remove(rows)
-        end
-    end
-    return rows
+    local index = ensureRaidMemoryIndex(self)
+    return copyIndexedRows(index.bossFarmRows, limit)
 end
 
 function Addon:GetRaidMemoryLootFairnessRows(limit)
-    local memory = ensureMemory(self)
-    local rows = {}
-    for key, player in pairs(memory.players or {}) do
-        local attended = 0
-        for _, sessionId in ipairs(memory.sessionOrder or {}) do
-            local session = memory.sessions[sessionId]
-            if isDisplayableRaidSession(self, session) and session.players and session.players[key] then
-                attended = attended + 1
-            end
-        end
-        if attended > 0 then
-            local lootCount = tonumber(player.lootCount) or 0
-            table.insert(rows, {
-                playerKey = key,
-                playerName = player.name or key,
-                displayName = player.displayName or shortName(key),
-                classFile = player.classFile,
-                attended = attended,
-                lootCount = lootCount,
-                lootPerRaid = lootCount / attended,
-                lastLootAt = player.lastLootAt,
-                lastLoot = player.lastLoot,
-                tag = player.tag,
-            })
-        end
-    end
-    table.sort(rows, function(left, right)
-        if left.lootPerRaid == right.lootPerRaid then
-            return left.attended > right.attended
-        end
-        return left.lootPerRaid < right.lootPerRaid
-    end)
-    if limit and #rows > limit then
-        while #rows > limit do
-            table.remove(rows)
-        end
-    end
-    return rows
+    local index = ensureRaidMemoryIndex(self)
+    return copyIndexedRows(index.lootFairnessRows, limit)
 end
 
 function Addon:GetRaidMemoryRosterCompare()
@@ -4458,9 +4659,13 @@ function Addon:GetRaidMemoryPlayerLoot(playerName, limit, session)
     end
     local memory = ensureMemory(self)
     local loot = {}
-    local order = session and session.lootOrder or memory.lootOrder
-    for index = #(order or {}), 1, -1 do
-        local entry = memory.lootLog[order[index]]
+    if not session then
+        local index = ensureRaidMemoryIndex(self)
+        return copyIndexedRows(index.playerLoot[key], limit)
+    end
+
+    for index = #(session.lootOrder or {}), 1, -1 do
+        local entry = memory.lootLog[session.lootOrder[index]]
         if entry and isCountedEpicLootAward(self, entry) and entry.playerKey == key then
             table.insert(loot, entry)
             if limit and #loot >= limit then
@@ -4477,30 +4682,8 @@ function Addon:GetRaidMemoryItemWinners(itemId, limit)
         return {}
     end
 
-    local memory = ensureMemory(self)
-    local byPlayer = {}
-    for index = #(memory.lootOrder or {}), 1, -1 do
-        local entry = memory.lootLog[memory.lootOrder[index]]
-        if entry and isCountedEpicLootAward(self, entry) and tonumber(entry.itemId) == itemId and entry.playerKey then
-            local existing = byPlayer[entry.playerKey]
-            if existing then
-                existing.count = (existing.count or 1) + 1
-                existing.firstTimestamp = math.min(existing.firstTimestamp or entry.timestamp or 0, entry.timestamp or existing.firstTimestamp or 0)
-            else
-                byPlayer[entry.playerKey] = {
-                    playerKey = entry.playerKey,
-                    playerName = entry.playerName,
-                    timestamp = entry.timestamp,
-                    firstTimestamp = entry.timestamp,
-                    itemLink = entry.itemLink,
-                    bossName = entry.bossName,
-                    raidName = entry.raidName,
-                    count = 1,
-                }
-            end
-        end
-    end
-
+    local index = ensureRaidMemoryIndex(self)
+    local byPlayer = index.itemWinners[itemId] or {}
     local winners = {}
     for _, winner in pairs(byPlayer) do
         table.insert(winners, winner)

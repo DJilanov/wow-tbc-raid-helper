@@ -124,6 +124,31 @@ local function sameParams(left, right)
     return true
 end
 
+local function profileNowMs()
+    if debugprofilestop then
+        return debugprofilestop()
+    end
+    return (GetTime and GetTime() or 0) * 1000
+end
+
+local function measuredProvider(addon, providerId, fallback, callback)
+    if type(callback) ~= "function" then
+        return fallback
+    end
+    if addon and addon.MeasureProvider then
+        local value = addon:MeasureProvider(providerId, callback)
+        if value == nil then
+            return fallback
+        end
+        return value
+    end
+    local value = callback()
+    if value == nil then
+        return fallback
+    end
+    return value
+end
+
 local function copyMainView(view)
     if not view then
         return nil
@@ -443,6 +468,7 @@ function Addon:GetRouteBreadcrumbs(route)
         ["tools.deathchain"] = "Death Chain",
         ["tools.cooldowns"] = "Cooldown Ledger",
         ["tools.trashroute"] = "Trash Route",
+        ["tools.trashfarm"] = "Trash Farm",
         ["tools.pulldiscipline"] = "Pull Discipline",
         ["tools.strategyapproval"] = "Strategy Approval",
         ["tools.signupforecast"] = "Signup Forecast",
@@ -946,6 +972,8 @@ function Addon:ShowRoute(route, options)
         return self:ShowCooldownLedgerInFrame(selectEncounterFromParams(), routeOptions)
     elseif route.id == "tools.trashroute" then
         return self:ShowTrashRouteCoachInFrame(routeOptions)
+    elseif route.id == "tools.trashfarm" then
+        return self:ShowTrashFarmInFrame(routeOptions)
     elseif route.id == "tools.pulldiscipline" then
         return self:ShowPullDisciplineInFrame(routeOptions)
     elseif route.id == "tools.strategyapproval" then
@@ -1759,6 +1787,9 @@ local function raidMatchesSession(addon, raidId, session)
 end
 
 local function collectRaidMemoryStats(addon, raidId)
+    if addon.GetRaidMemoryRaidStats then
+        return addon:GetRaidMemoryRaidStats(raidId)
+    end
     local stats = {
         sessions = 0,
         bossKills = 0,
@@ -1809,10 +1840,18 @@ local function collectRaidBossProgress(addon, raidId)
 end
 
 local function countRaidLootRows(addon, raidId)
+    addon.raidAtlasLootCountCache = addon.raidAtlasLootCountCache or {}
+    local cacheKey = tostring(addon.dataVersion or "data") .. ":" .. tostring(raidId or "")
+    local cached = addon.raidAtlasLootCountCache[cacheKey]
+    if cached ~= nil then
+        return cached
+    end
+
     local count = 0
     for _, encounter in ipairs(addon:GetBossesForRaid(raidId) or {}) do
         count = count + #(addon.GetEncounterLootRows and addon:GetEncounterLootRows(encounter, 200) or {})
     end
+    addon.raidAtlasLootCountCache[cacheKey] = count
     return count
 end
 
@@ -2390,6 +2429,7 @@ function Addon:ShowRaidOverview(raidId, options)
 end
 
 function Addon:ShowRaidHome(options)
+    local renderStartedAt = profileNowMs()
     options = options or {}
     local frame = self:CreateEncyclopedia()
     frame:Show()
@@ -2550,6 +2590,9 @@ function Addon:ShowRaidHome(options)
 
     frame.scrollChild:SetHeight(math.max(900, math.abs(y) + 80))
     frame.scroll:SetVerticalScroll(0)
+    if self.RecordProfilerRouteTiming then
+        self:RecordProfilerRouteTiming("raids.home", profileNowMs() - renderStartedAt)
+    end
 end
 
 function Addon:ShowHealthCheckInFrame(options)
@@ -2930,14 +2973,21 @@ local function addDashboardFooter(parent, y, width, items)
 end
 
 function Addon:ShowCoachHomeInFrame(options)
+    local renderStartedAt = profileNowMs()
     options = options or {}
     local frame, parent, y = self:BeginMainTab("home", "Today", 1500, self:MainRouteOptions("home", options))
     local width = parent._trcContentWidth or 836
 
-    local currentRaidId = self.GetCurrentRaidId and self:GetCurrentRaidId() or nil
+    local currentRaidId = measuredProvider(self, "home.current_raid", nil, function()
+        return self.GetCurrentRaidId and self:GetCurrentRaidId() or nil
+    end)
     local currentRaid = currentRaidId and self.raids and self.raids[currentRaidId] or nil
-    local activeEncounter = self.GetActiveEncounter and self:GetActiveEncounter() or nil
-    local lastSession = self.GetLastRaidMemorySession and self:GetLastRaidMemorySession() or nil
+    local activeEncounter = measuredProvider(self, "home.active_encounter", nil, function()
+        return self.GetActiveEncounter and self:GetActiveEncounter() or nil
+    end)
+    local lastSession = measuredProvider(self, "home.last_session", nil, function()
+        return self.GetLastRaidMemorySession and self:GetLastRaidMemorySession() or nil
+    end)
 
     if self:GetSetting("simpleNavigation") ~= false then
         if not activeEncounter and self.FindEncounterByUnit then
@@ -2948,15 +2998,83 @@ function Addon:ShowCoachHomeInFrame(options)
             currentRaid = currentRaidId and self.raids and self.raids[currentRaidId] or nil
         end
 
-        local summary = lastSession and self.GetRaidMemorySessionSummary and self:GetRaidMemorySessionSummary(lastSession) or nil
-        local currentRoster = self.GetCurrentRaidMemoryRoster and self:GetCurrentRaidMemoryRoster() or {}
-        local warningRows = self.GetCurrentRaidWarningRows and self:GetCurrentRaidWarningRows(12) or {}
-        local pendingLoot = self.GetPendingLootDecisionSummary and self:GetPendingLootDecisionSummary() or { count = 0 }
-        local pendingLootRows = self.GetPendingLootDecisionRows and self:GetPendingLootDecisionRows(6) or {}
+        local summary = lastSession and measuredProvider(self, "home.session_summary", nil, function()
+            return self.GetRaidMemorySessionSummary and self:GetRaidMemorySessionSummary(lastSession) or nil
+        end) or nil
+        local currentRoster = measuredProvider(self, "home.roster", {}, function()
+            return self.GetCurrentRaidMemoryRoster and self:GetCurrentRaidMemoryRoster() or {}
+        end) or {}
+        local warningRows = measuredProvider(self, "home.warnings", {}, function()
+            return self.GetCurrentRaidWarningRows and self:GetCurrentRaidWarningRows(12) or {}
+        end) or {}
+        local pendingLoot = measuredProvider(self, "home.pending_loot_summary", { count = 0 }, function()
+            return self.GetPendingLootDecisionSummary and self:GetPendingLootDecisionSummary() or { count = 0 }
+        end) or { count = 0 }
+        local pendingLootRows = measuredProvider(self, "home.pending_loot_rows", {}, function()
+            return self.GetPendingLootDecisionRows and self:GetPendingLootDecisionRows(6) or {}
+        end) or {}
         local recorderOn = self.IsLiveRecorderEnabled and self:IsLiveRecorderEnabled()
-        local roleRows = self.GetRoleHomeModeRows and self:GetRoleHomeModeRows(1) or {}
+        local roleRows = measuredProvider(self, "home.role_mode", {}, function()
+            return self.GetRoleHomeModeRows and self:GetRoleHomeModeRows(1) or {}
+        end) or {}
         local roleDetail = roleRows[1] and roleRows[1].detail or "Role home mode not configured."
         local roleLabel = dashboardTrim(tostring(roleDetail):gsub("^Saved ", ""), 24)
+        local cachedFixRows = measuredProvider(self, "home.cached_fix_rows", {}, function()
+            return self.GetCachedFixFirstRows and self:GetCachedFixFirstRows(currentRaidId, activeEncounter, 4, {
+                ttl = 20,
+                allowStale = true,
+                scheduleRefresh = true,
+                refreshLimit = 12,
+                delay = 4,
+                cooldown = 30,
+            }) or {}
+        end) or {}
+        local fastActionRows = {}
+        if (pendingLoot.count or 0) > 0 then
+            table.insert(fastActionRows, {
+                label = "Review queued loot",
+                detail = tostring(pendingLoot.count or 0) .. " pending epic award(s). Latest: " .. tostring(pendingLoot.latestLabel or "unknown item"),
+                state = "selected",
+                routeId = "tools.autolootdecision",
+            })
+        end
+        for index, row in ipairs(warningRows) do
+            if index > 2 then
+                break
+            end
+            table.insert(fastActionRows, {
+                label = dashboardShortName(row.displayName or row.playerName) .. " - " .. tostring(row.tag or "tag"),
+                detail = row.note and row.note ~= "" and row.note or tostring(row.detail or "Tagged player in the current raid context."),
+                state = row.state or "danger",
+                routeId = row.routeId or "memory.player",
+                params = row.params or (row.playerName and { playerName = row.playerName } or nil),
+            })
+        end
+        if activeEncounter then
+            table.insert(fastActionRows, {
+                label = "Open boss checks",
+                detail = "Deep pull, timer, assignment, and data checks are scoped to " .. tostring(activeEncounter.name) .. ".",
+                state = "expanded",
+                routeId = "tools.fixfirst",
+                params = { encounterId = activeEncounter.id, raidId = activeEncounter.raidId },
+            })
+        elseif currentRaid then
+            table.insert(fastActionRows, {
+                label = "Review raid context",
+                detail = "Open the raid overview, boss list, and loot sources for " .. tostring(currentRaid.name) .. ".",
+                state = "expanded",
+                routeId = "raid.detail",
+                params = { raidId = currentRaidId },
+            })
+        elseif summary then
+            table.insert(fastActionRows, {
+                label = "Latest recorded raid",
+                detail = tostring(summary.instanceName or "Recorded raid") .. " is available for review.",
+                state = "selected",
+                routeId = "memory.session",
+                params = { sessionId = summary.id },
+            })
+        end
         local primaryRoute = activeEncounter and "boss.guide" or (currentRaidId and "raid.detail" or "raids.home")
         local primaryParams = activeEncounter and { encounterId = activeEncounter.id, section = "overview" } or (currentRaidId and { raidId = currentRaidId } or nil)
         local primaryLabel = activeEncounter and "Boss Guide" or (currentRaidId and "Current Raid" or "Choose Raid")
@@ -3040,8 +3158,8 @@ function Addon:ShowCoachHomeInFrame(options)
         y = y - 102
 
         local columnWidth = math.floor((width - 12) / 2)
-        local leftPanel, leftY = addDashboardPanel(parent, "Next Actions", "The highest-value pull, loot, roster, and data items to handle next.", 0, y, columnWidth, 236, "danger")
-        local fixRows = self.GetFixFirstRows and self:GetFixFirstRows(currentRaidId, activeEncounter, 5) or (self.GetContextAwareHomeRows and self:GetContextAwareHomeRows(5) or {})
+        local fixRows = #cachedFixRows > 0 and cachedFixRows or fastActionRows
+        local leftPanel, leftY = addDashboardPanel(parent, "Next Actions", #cachedFixRows > 0 and "Cached deep priority rows. Open Fix First to refresh every scan." or "Fast live signals only. Deep checks open from Fix First.", 0, y, columnWidth, 236, #fixRows > 0 and "danger" or "expanded")
         addDashboardPanelRows(leftPanel, fixRows, leftY, columnWidth, 4, { label = "No urgent signals", detail = "No assignment, loot, roster, or data blocker is visible.", state = "expanded", routeId = "tools.officerdashboard", params = currentRaidId and { raidId = currentRaidId } or nil })
 
         local rightPanel, rightY = addDashboardPanel(parent, "Live Context", "Current instance, active boss, roster, recorder, and player warnings.", columnWidth + 12, y, columnWidth, 236, currentRaid and "selected" or "muted")
@@ -3087,7 +3205,9 @@ function Addon:ShowCoachHomeInFrame(options)
                 routeId = "tools.autolootdecision",
             })
         end
-        for _, row in ipairs(self.GetLootWishlistConflictRows and self:GetLootWishlistConflictRows(currentRaidId, 3) or {}) do
+        for _, row in ipairs(measuredProvider(self, "home.loot_conflicts", {}, function()
+            return self.GetLootWishlistConflictRows and self:GetLootWishlistConflictRows(currentRaidId, 3) or {}
+        end) or {}) do
             table.insert(lootRows, row)
         end
         addDashboardPanelRows(leftPanel, lootRows, leftY, columnWidth, 2, { label = "No loot pressure", detail = "No queued epic loot or local wishlist conflict surfaced.", state = "expanded", routeId = "memory.council", params = currentRaidId and { raidId = currentRaidId } or nil })
@@ -3102,7 +3222,9 @@ function Addon:ShowCoachHomeInFrame(options)
                 routeId = "memory.session",
                 params = { sessionId = summary.id },
             })
-            local noLoot = self.GetRaidMemorySessionNoLootPlayers and self:GetRaidMemorySessionNoLootPlayers(lastSession, 3) or {}
+            local noLoot = measuredProvider(self, "home.session_no_loot", {}, function()
+                return self.GetRaidMemorySessionNoLootPlayers and self:GetRaidMemorySessionNoLootPlayers(lastSession, 3) or {}
+            end) or {}
             if #noLoot > 0 then
                 local names = {}
                 for _, player in ipairs(noLoot) do
@@ -3116,7 +3238,9 @@ function Addon:ShowCoachHomeInFrame(options)
                     params = { sessionId = summary.id },
                 })
             end
-            local bossRows = self.GetRaidMemorySessionBossRows and self:GetRaidMemorySessionBossRows(lastSession) or {}
+            local bossRows = measuredProvider(self, "home.session_boss_rows", {}, function()
+                return self.GetRaidMemorySessionBossRows and self:GetRaidMemorySessionBossRows(lastSession) or {}
+            end) or {}
             for index, boss in ipairs(bossRows) do
                 if index > 2 then break end
                 table.insert(latestRows, {
@@ -3141,6 +3265,9 @@ function Addon:ShowCoachHomeInFrame(options)
         })
 
         frame.scrollChild:SetHeight(math.max(980, math.abs(y) + 80))
+        if self.RecordProfilerRouteTiming then
+            self:RecordProfilerRouteTiming("home", profileNowMs() - renderStartedAt)
+        end
         return
     end
 
@@ -3155,7 +3282,10 @@ function Addon:ShowCoachHomeInFrame(options)
         y = addOverviewLine(parent, "Last recorded raid: " .. tostring(lastSession.instanceName or "Unknown raid"), y, "GameFontHighlightSmall")
     end
     y = y - 10
-    y = addRouteRows(parent, y, "Recommended Now", self.GetContextAwareHomeRows and self:GetContextAwareHomeRows(6) or {}, "Open a raid, boss, or recorded session to populate context recommendations.", 6)
+    local contextRows = measuredProvider(self, "home.legacy_context_rows", {}, function()
+        return self.GetContextAwareHomeRows and self:GetContextAwareHomeRows(6) or {}
+    end) or {}
+    y = addRouteRows(parent, y, "Recommended Now", contextRows, "Open a raid, boss, or recorded session to populate context recommendations.", 6)
 
     local cardWidth = math.floor((width - 20) / 3)
     addRouteCard(parent, "Live Raid", "Current raid, roster warnings, next prep, and recent loot.", 0, y, cardWidth, 92, "live.dashboard", nil, currentRaid and "selected" or "expanded")
@@ -3215,52 +3345,52 @@ function Addon:ShowCoachHomeInFrame(options)
 
     addRouteCard(parent, "Cooldowns", "Planned and detected raid cooldown usage by boss, player, target, and timing.", 0, y, cardWidth, 92, "tools.cooldowns", activeEncounter and { encounterId = activeEncounter.id } or nil, "selected")
     addRouteCard(parent, "Trash Route", "Raid trash route notes, kill priorities, CC reminders, and wipe-point warnings.", cardWidth + 10, y, cardWidth, 92, "tools.trashroute", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
-    addRouteCard(parent, "Pull Discipline", "Break timer, pull gaps, time lost between bosses, and pacing history.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.pulldiscipline", nil, "selected")
+    addRouteCard(parent, "Trash Farm", "BT trash-farm sessions, SR lockouts, marks, Hearts, comp, and fair spread.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.trashfarm", nil, "selected")
     y = y - 122
 
-    addRouteCard(parent, "Strategy Approval", "Approve current tactics and detect drift after assignment or note changes.", 0, y, cardWidth, 92, "tools.strategyapproval", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
-    addRouteCard(parent, "Signup Forecast", "Paste signup names/classes to forecast roles, tags, and raid coverage.", cardWidth + 10, y, cardWidth, 92, "tools.signupforecast", currentRaidId and { raidId = currentRaidId } or nil, "selected")
-    addRouteCard(parent, "Improvement", "Player trend timeline for deaths, avoidable hits, attendance, loot, and rolls.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.improvement", nil, "expanded")
+    addRouteCard(parent, "Pull Discipline", "Break timer, pull gaps, time lost between bosses, and pacing history.", 0, y, cardWidth, 92, "tools.pulldiscipline", nil, "selected")
+    addRouteCard(parent, "Strategy Approval", "Approve current tactics and detect drift after assignment or note changes.", cardWidth + 10, y, cardWidth, 92, "tools.strategyapproval", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
+    addRouteCard(parent, "Signup Forecast", "Paste signup names/classes to forecast roles, tags, and raid coverage.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.signupforecast", currentRaidId and { raidId = currentRaidId } or nil, "selected")
     y = y - 122
 
-    addRouteCard(parent, "Farm Status", "Mark bosses as progression, unstable, farm, or skip and compare to pull history.", 0, y, cardWidth, 92, "tools.farmstatus", activeEncounter and { encounterId = activeEncounter.id } or (currentRaidId and { raidId = currentRaidId } or nil), "selected")
-    addRouteCard(parent, "Loot Economy", "Attendance-adjusted loot distribution, no-loot pressure, and over-reward signals.", cardWidth + 10, y, cardWidth, 92, "tools.looteconomy", nil, "expanded")
-    addRouteCard(parent, "Boss QA Checklist", "Strict per-boss checklist for spells, role text, damage, phases, loot, and validation.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.bossqachecklist", activeEncounter and { encounterId = activeEncounter.id } or (currentRaidId and { raidId = currentRaidId } or nil), "danger")
+    addRouteCard(parent, "Improvement", "Player trend timeline for deaths, avoidable hits, attendance, loot, and rolls.", 0, y, cardWidth, 92, "tools.improvement", nil, "expanded")
+    addRouteCard(parent, "Farm Status", "Mark bosses as progression, unstable, farm, or skip and compare to pull history.", cardWidth + 10, y, cardWidth, 92, "tools.farmstatus", activeEncounter and { encounterId = activeEncounter.id } or (currentRaidId and { raidId = currentRaidId } or nil), "selected")
+    addRouteCard(parent, "Loot Economy", "Attendance-adjusted loot distribution, no-loot pressure, and over-reward signals.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.looteconomy", nil, "expanded")
     y = y - 122
 
-    addRouteCard(parent, "Officer Dashboard", "Unified officer view with TODOs, warnings, readiness, data, loot, and pacing.", 0, y, cardWidth, 92, "tools.officerdashboard", activeEncounter and { encounterId = activeEncounter.id, raidId = activeEncounter.raidId } or (currentRaidId and { raidId = currentRaidId } or nil), "selected")
-    addRouteCard(parent, "Smart TODO", "Prioritized raid-lead action list across assignments, buffs, strategy, data, and loot.", cardWidth + 10, y, cardWidth, 92, "tools.smarttodo", activeEncounter and { encounterId = activeEncounter.id, raidId = activeEncounter.raidId } or (currentRaidId and { raidId = currentRaidId } or nil), "danger")
-    addRouteCard(parent, "Confidence Gate", "Pull/hold gate for the selected boss.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.confidencegate", activeEncounter and { encounterId = activeEncounter.id } or nil, "danger")
+    addRouteCard(parent, "Boss QA Checklist", "Strict per-boss checklist for spells, role text, damage, phases, loot, and validation.", 0, y, cardWidth, 92, "tools.bossqachecklist", activeEncounter and { encounterId = activeEncounter.id } or (currentRaidId and { raidId = currentRaidId } or nil), "danger")
+    addRouteCard(parent, "Officer Dashboard", "Unified officer view with TODOs, warnings, readiness, data, loot, and pacing.", cardWidth + 10, y, cardWidth, 92, "tools.officerdashboard", activeEncounter and { encounterId = activeEncounter.id, raidId = activeEncounter.raidId } or (currentRaidId and { raidId = currentRaidId } or nil), "selected")
+    addRouteCard(parent, "Smart TODO", "Prioritized raid-lead action list across assignments, buffs, strategy, data, and loot.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.smarttodo", activeEncounter and { encounterId = activeEncounter.id, raidId = activeEncounter.raidId } or (currentRaidId and { raidId = currentRaidId } or nil), "danger")
     y = y - 122
 
-    addRouteCard(parent, "Raid Completeness", "Per-raid score for boss QA, loot, validation, strategy, and operations coverage.", 0, y, cardWidth, 92, "tools.raidcompleteness", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
-    addRouteCard(parent, "Raid Timeline", "Chronological recorded raid timeline with bosses, loot, pacing, and session events.", cardWidth + 10, y, cardWidth, 92, "tools.raidtimeline", nil, "expanded")
-    addRouteCard(parent, "Auto Recap", "Generated post-raid recap and next-week follow-up list.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.autorecap", nil, "selected")
+    addRouteCard(parent, "Confidence Gate", "Pull/hold gate for the selected boss.", 0, y, cardWidth, 92, "tools.confidencegate", activeEncounter and { encounterId = activeEncounter.id } or nil, "danger")
+    addRouteCard(parent, "Raid Completeness", "Per-raid score for boss QA, loot, validation, strategy, and operations coverage.", cardWidth + 10, y, cardWidth, 92, "tools.raidcompleteness", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
+    addRouteCard(parent, "Raid Timeline", "Chronological recorded raid timeline with bosses, loot, pacing, and session events.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.raidtimeline", nil, "expanded")
     y = y - 122
 
-    addRouteCard(parent, "Roster Churn", "New, missing, and no-loot players compared to the previous recorded raid.", 0, y, cardWidth, 92, "tools.rosterchurn", nil, "selected")
-    addRouteCard(parent, "Trust v2", "Explainable player trust score from tags, attendance, ready checks, deaths, rolls, and gear.", cardWidth + 10, y, cardWidth, 92, "tools.trustv2", nil, "selected")
-    addRouteCard(parent, "Wishlist Conflicts", "Contested items with wishlist owners, previous winners, and source rates.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.wishlistconflicts", currentRaidId and { raidId = currentRaidId } or nil, "danger")
+    addRouteCard(parent, "Auto Recap", "Generated post-raid recap and next-week follow-up list.", 0, y, cardWidth, 92, "tools.autorecap", nil, "selected")
+    addRouteCard(parent, "Roster Churn", "New, missing, and no-loot players compared to the previous recorded raid.", cardWidth + 10, y, cardWidth, 92, "tools.rosterchurn", nil, "selected")
+    addRouteCard(parent, "Trust v2", "Explainable player trust score from tags, attendance, ready checks, deaths, rolls, and gear.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.trustv2", nil, "selected")
     y = y - 122
 
-    addRouteCard(parent, "Officer Pack v2", "Export/import a full officer setup without private player risk tags.", 0, y, cardWidth, 92, "tools.officerpackv2", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
-    addRouteCard(parent, "Annotations", "Officer context notes for bosses, players, loot, raids, and decisions.", cardWidth + 10, y, cardWidth, 92, "tools.annotations", nil, "expanded")
-    addRouteCard(parent, "Navigation Hub", "Grouped UX hub for the growing toolset.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.navhub", nil, "selected")
+    addRouteCard(parent, "Wishlist Conflicts", "Contested items with wishlist owners, previous winners, and source rates.", 0, y, cardWidth, 92, "tools.wishlistconflicts", currentRaidId and { raidId = currentRaidId } or nil, "danger")
+    addRouteCard(parent, "Officer Pack v2", "Export/import a full officer setup without private player risk tags.", cardWidth + 10, y, cardWidth, 92, "tools.officerpackv2", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
+    addRouteCard(parent, "Annotations", "Officer context notes for bosses, players, loot, raids, and decisions.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.annotations", nil, "expanded")
     y = y - 122
 
-    addRouteCard(parent, "Route Smoke", "Open every major routed screen and report Lua errors before raid.", 0, y, cardWidth, 92, "tools.routesmoke", nil, "danger")
-    addRouteCard(parent, "Import Preview", "Diff Officer Pack v2 strings before applying them.", cardWidth + 10, y, cardWidth, 92, "tools.importpreview", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
-    addRouteCard(parent, "Data Size", "Inspect saved-variable size and prune safe noisy stores.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.datasize", nil, "selected")
+    addRouteCard(parent, "Navigation Hub", "Grouped UX hub for the growing toolset.", 0, y, cardWidth, 92, "tools.navhub", nil, "selected")
+    addRouteCard(parent, "Route Smoke", "Open every major routed screen and report Lua errors before raid.", cardWidth + 10, y, cardWidth, 92, "tools.routesmoke", nil, "danger")
+    addRouteCard(parent, "Import Preview", "Diff Officer Pack v2 strings before applying them.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.importpreview", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
     y = y - 122
 
-    addRouteCard(parent, "Raid Lock", "Focus navigation to the live raid-night route set.", 0, y, cardWidth, 92, "tools.raidlock", nil, "selected")
-    addRouteCard(parent, "Gargul Link", "Attach Gargul awards to rolls and tracked loot records.", cardWidth + 10, y, cardWidth, 92, "tools.gargulcorrelation", nil, "expanded")
-    addRouteCard(parent, "Bench Rotation", "Fair sit candidates from attendance, loot, tags, and latest raid.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.benchoptimizer", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
+    addRouteCard(parent, "Data Size", "Inspect saved-variable size and prune safe noisy stores.", 0, y, cardWidth, 92, "tools.datasize", nil, "selected")
+    addRouteCard(parent, "Raid Lock", "Focus navigation to the live raid-night route set.", cardWidth + 10, y, cardWidth, 92, "tools.raidlock", nil, "selected")
+    addRouteCard(parent, "Gargul Link", "Attach Gargul awards to rolls and tracked loot records.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.gargulcorrelation", nil, "expanded")
     y = y - 122
 
-    addRouteCard(parent, "Strategy History", "Compare pull outcomes by saved strategy snapshot.", 0, y, cardWidth, 92, "tools.strategyhistory", activeEncounter and { encounterId = activeEncounter.id } or nil, "selected")
-    addRouteCard(parent, "Absence Streaks", "Show missed/attended streaks across recorded raids.", cardWidth + 10, y, cardWidth, 92, "tools.absencestreaks", nil, "danger")
-    addRouteCard(parent, "Wishlist Aging", "Find stale wanted items and reconfirm soft reserves.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.wishlistaging", nil, "selected")
+    addRouteCard(parent, "Bench Rotation", "Fair sit candidates from attendance, loot, tags, and latest raid.", 0, y, cardWidth, 92, "tools.benchoptimizer", currentRaidId and { raidId = currentRaidId } or nil, "expanded")
+    addRouteCard(parent, "Strategy History", "Compare pull outcomes by saved strategy snapshot.", cardWidth + 10, y, cardWidth, 92, "tools.strategyhistory", activeEncounter and { encounterId = activeEncounter.id } or nil, "selected")
+    addRouteCard(parent, "Absence Streaks", "Show missed/attended streaks across recorded raids.", (cardWidth + 10) * 2, y, cardWidth, 92, "tools.absencestreaks", nil, "danger")
     y = y - 122
 
     addRouteCard(parent, "Evidence v2", "Rank bosses by validation, observed pull data, spell IDs, and loot coverage.", 0, y, cardWidth, 92, "tools.evidencev2", activeEncounter and { encounterId = activeEncounter.id, raidId = activeEncounter.raidId } or (currentRaidId and { raidId = currentRaidId } or nil), "danger")
@@ -3627,9 +3757,13 @@ function Addon:ShowCoachHomeInFrame(options)
     end
 
     frame.scrollChild:SetHeight(math.max(900, math.abs(y) + 80))
+    if self.RecordProfilerRouteTiming then
+        self:RecordProfilerRouteTiming("home", profileNowMs() - renderStartedAt)
+    end
 end
 
 function Addon:ShowToolsHubInFrame(options)
+    local renderStartedAt = profileNowMs()
     options = options or {}
     local frame, parent, y = self:BeginMainTab("tools", "More", 900, self:MainRouteOptions("tools.home", options))
     local width = parent._trcContentWidth or 836
@@ -3643,20 +3777,77 @@ function Addon:ShowToolsHubInFrame(options)
         if not currentRaidId and activeEncounter then
             currentRaidId = activeEncounter.raidId
         end
+        local function measured(providerId, fallback, callback)
+            if self.MeasureProvider then
+                local value = self:MeasureProvider(providerId, callback)
+                if value == nil then
+                    return fallback
+                end
+                return value
+            end
+            local value = callback()
+            return value or fallback
+        end
+
         local currentRaid = currentRaidId and self.raids and self.raids[currentRaidId] or nil
-        local lastSession = self.GetLastRaidMemorySession and self:GetLastRaidMemorySession() or nil
-        local summary = lastSession and self.GetRaidMemorySessionSummary and self:GetRaidMemorySessionSummary(lastSession) or nil
-        local currentRoster = self.GetCurrentRaidMemoryRoster and self:GetCurrentRaidMemoryRoster() or {}
-        local warningRows = self.GetCurrentRaidWarningRows and self:GetCurrentRaidWarningRows(10) or {}
-        local pendingLoot = self.GetPendingLootDecisionSummary and self:GetPendingLootDecisionSummary() or { count = 0 }
-        local pendingLootRows = self.GetPendingLootDecisionRows and self:GetPendingLootDecisionRows(6) or {}
-        local commandRows = self.GetRaidNightCommandQueueRows and self:GetRaidNightCommandQueueRows(currentRaidId, activeEncounter, 12) or {}
-        local reviewRows = self.GetRaidReviewInboxRows and self:GetRaidReviewInboxRows(nil, 8) or {}
-        local dataRows = self.GetDataRepairInboxRows and self:GetDataRepairInboxRows(currentRaidId, 8) or {}
-        local fixRows = self.GetFixFirstRows and self:GetFixFirstRows(currentRaidId, activeEncounter, 6) or {}
-        local favoriteRows = self.GetRouteFavoriteRows and self:GetRouteFavoriteRows(4) or {}
-        local recentRows = self.GetRecentRouteRows and self:GetRecentRouteRows(4) or {}
+        local lastSession = measured("tools.home.last_session", nil, function()
+            return self.GetLastRaidMemorySession and self:GetLastRaidMemorySession() or nil
+        end)
+        local summary = lastSession and measured("tools.home.session_summary", nil, function()
+            return self.GetRaidMemorySessionSummary and self:GetRaidMemorySessionSummary(lastSession) or nil
+        end) or nil
+        local currentRoster = measured("tools.home.roster", {}, function()
+            return self.GetCurrentRaidMemoryRoster and self:GetCurrentRaidMemoryRoster() or {}
+        end) or {}
+        local warningRows = measured("tools.home.warnings", {}, function()
+            return self.GetCurrentRaidWarningRows and self:GetCurrentRaidWarningRows(4) or {}
+        end) or {}
+        local pendingLoot = measured("tools.home.pending_loot_summary", { count = 0 }, function()
+            return self.GetPendingLootDecisionSummary and self:GetPendingLootDecisionSummary() or { count = 0 }
+        end) or { count = 0 }
+        local pendingLootRows = measured("tools.home.pending_loot_rows", {}, function()
+            return self.GetPendingLootDecisionRows and self:GetPendingLootDecisionRows(5) or {}
+        end) or {}
+        local favoriteRows = measured("tools.home.favorites", {}, function()
+            return self.GetRouteFavoriteRows and self:GetRouteFavoriteRows(4) or {}
+        end) or {}
+        local recentRows = measured("tools.home.recent", {}, function()
+            return self.GetRecentRouteRows and self:GetRecentRouteRows(4) or {}
+        end) or {}
         local recorderOn = self.IsLiveRecorderEnabled and self:IsLiveRecorderEnabled()
+        local attentionRows = {}
+        if (pendingLoot.count or 0) > 0 then
+            table.insert(attentionRows, {
+                label = "Loot queue",
+                detail = tostring(pendingLoot.count or 0) .. " pending epic award(s) need review after the pull.",
+                state = "selected",
+                routeId = "tools.autolootdecision",
+            })
+        end
+        for index, row in ipairs(warningRows) do
+            if index > 2 then
+                break
+            end
+            table.insert(attentionRows, {
+                label = tostring(row.displayName or row.playerName or row.label or "Roster warning"),
+                detail = tostring(row.note or row.detail or "Tagged player in the current raid context."),
+                state = row.state or "danger",
+                routeId = row.routeId or "memory.warnings",
+                params = row.params,
+            })
+        end
+        if activeEncounter then
+            table.insert(attentionRows, {
+                label = "Boss context",
+                detail = "Deep setup, timer, data, and assignment checks are scoped to " .. tostring(activeEncounter.name) .. ".",
+                state = "expanded",
+                routeId = "tools.fixfirst",
+                params = { encounterId = activeEncounter.id, raidId = activeEncounter.raidId },
+            })
+        end
+        local reviewCount = summary and 1 or 0
+        local dataCount = activeEncounter and 1 or 0
+        local actionCount = #attentionRows
         local primaryRoute = "tools.palette"
         local primaryParams = nil
         local primaryLabel = "Search"
@@ -3725,11 +3916,11 @@ function Addon:ShowToolsHubInFrame(options)
         y = y - 162
 
         local metricWidth = math.floor((width - 40) / 5)
-        addDashboardMetric(parent, "Actions", tostring(#commandRows), "Merged next actions for raid night.", 0, y, metricWidth, #commandRows > 1 and "danger" or "expanded", "tools.fixfirst", currentRaidId and { raidId = currentRaidId } or nil)
+        addDashboardMetric(parent, "Actions", tostring(actionCount), actionCount > 0 and "Fast live signals visible on this page." or "Open Fix First for full deep checks.", 0, y, metricWidth, actionCount > 1 and "danger" or "expanded", "tools.fixfirst", currentRaidId and { raidId = currentRaidId } or nil)
         addDashboardMetric(parent, "Loot", tostring(pendingLoot.count or 0), (pendingLoot.count or 0) > 0 and tostring(pendingLoot.latestLabel or "Pending epic award") or "No pending epic review.", metricWidth + 10, y, metricWidth, (pendingLoot.count or 0) > 0 and "selected" or "expanded", "tools.lootdesk", currentRaidId and { raidId = currentRaidId } or nil)
         addDashboardMetric(parent, "Guild", tostring(#currentRoster), #currentRoster >= 10 and "Raid-size roster visible." or "Need 10+ raiders for recorded raid memory.", (metricWidth + 10) * 2, y, metricWidth, #warningRows > 0 and "danger" or (#currentRoster >= 10 and "expanded" or "muted"), "memory.players", nil)
-        addDashboardMetric(parent, "Review", tostring(#reviewRows), summary and "Latest raid follow-ups ready." or "Record a raid to populate review.", (metricWidth + 10) * 3, y, metricWidth, #reviewRows > 1 and "selected" or "muted", "tools.reviewhub", summary and { sessionId = summary.id } or nil)
-        addDashboardMetric(parent, "Data", tostring(#dataRows), "QA, source, freshness, and repair rows.", (metricWidth + 10) * 4, y, metricWidth, #dataRows > 1 and "danger" or "expanded", "tools.dataqahub", currentRaidId and { raidId = currentRaidId } or nil)
+        addDashboardMetric(parent, "Review", tostring(reviewCount), summary and "Latest raid available. Open Review Hub for full follow-ups." or "Record a raid to populate review.", (metricWidth + 10) * 3, y, metricWidth, summary and "selected" or "muted", "tools.reviewhub", summary and { sessionId = summary.id } or nil)
+        addDashboardMetric(parent, "Data", tostring(dataCount), activeEncounter and "Boss-scoped checks available on Data QA." or "Open Data QA only when you want deep checks.", (metricWidth + 10) * 4, y, metricWidth, activeEncounter and "selected" or "expanded", "tools.dataqahub", currentRaidId and { raidId = currentRaidId } or nil)
         y = y - 92
 
         local actionWidth = math.floor((width - 30) / 4)
@@ -3740,8 +3931,8 @@ function Addon:ShowToolsHubInFrame(options)
         y = y - 102
 
         local columnWidth = math.floor((width - 12) / 2)
-        local leftPanel, leftY = addDashboardPanel(parent, "Need Attention", "Only advanced blockers that should escape Today are listed here.", 0, y, columnWidth, 236, "danger")
-        addDashboardPanelRows(leftPanel, fixRows, leftY, columnWidth, 4, { label = "No urgent tool signal", detail = "Use Today for normal raid flow, or Search for a specific advanced tool.", state = "expanded", routeId = "tools.palette" })
+        local leftPanel, leftY = addDashboardPanel(parent, "Need Attention", "Fast live signals only. Deep checks open from Fix First.", 0, y, columnWidth, 236, #attentionRows > 0 and "danger" or "expanded")
+        addDashboardPanelRows(leftPanel, attentionRows, leftY, columnWidth, 4, { label = "No urgent tool signal", detail = "Use Today for normal raid flow, or open Fix First for deep checks.", state = "expanded", routeId = "tools.fixfirst", params = currentRaidId and { raidId = currentRaidId } or nil })
 
         local rightPanel, rightY = addDashboardPanel(parent, "Where Things Live", "The simplified map of the product. Advanced pages stay searchable here.", columnWidth + 12, y, columnWidth, 236, "selected")
         addDashboardPanelRows(rightPanel, {
@@ -3756,16 +3947,29 @@ function Addon:ShowToolsHubInFrame(options)
         leftY = addDashboardLootIcons(leftPanel, pendingLootRows, leftY + 6, columnWidth, 5)
         addDashboardPanelRows(leftPanel, pendingLootRows, leftY, columnWidth, 2, { label = "No queued epic loot", detail = "Epic drops are logged into the queue without opening combat dialogs.", state = "expanded", routeId = "tools.lootdesk", params = currentRaidId and { raidId = currentRaidId } or nil })
 
-        rightPanel, rightY = addDashboardPanel(parent, "Quality And Review", "Repair blockers and post-raid follow-ups that should not be buried in long lists.", columnWidth + 12, y, columnWidth, 220, #dataRows > 1 and "danger" or "selected")
-        local qualityRows = {}
-        for index, row in ipairs(dataRows) do
-            if index > 2 then break end
-            table.insert(qualityRows, row)
-        end
-        for index, row in ipairs(reviewRows) do
-            if index > 2 then break end
-            table.insert(qualityRows, row)
-        end
+        rightPanel, rightY = addDashboardPanel(parent, "Quality And Review", "Entry points only; heavy scans run on their dedicated pages.", columnWidth + 12, y, columnWidth, 220, "selected")
+        local qualityRows = {
+            {
+                label = "Review Hub",
+                detail = summary and "Open latest raid follow-ups, loot, no-loot players, and recap rows." or "Record a raid to populate post-raid review.",
+                state = summary and "selected" or "muted",
+                routeId = "tools.reviewhub",
+                params = summary and { sessionId = summary.id } or nil,
+            },
+            {
+                label = "Data QA",
+                detail = activeEncounter and ("Run boss data checks for " .. tostring(activeEncounter.name) .. ".") or "Run source, freshness, route, and repair checks when needed.",
+                state = activeEncounter and "selected" or "expanded",
+                routeId = "tools.dataqahub",
+                params = currentRaidId and { raidId = currentRaidId } or nil,
+            },
+            {
+                label = "Profiler",
+                detail = "See slow route and provider timings after opening heavy pages.",
+                state = "expanded",
+                routeId = "tools.profiler",
+            },
+        }
         addDashboardPanelRows(rightPanel, qualityRows, rightY, columnWidth, 3, { label = "No quality pressure", detail = "Data and post-raid review rows are quiet.", state = "expanded", routeId = "tools.dataqahub", params = currentRaidId and { raidId = currentRaidId } or nil })
         y = y - 236
 
@@ -3791,8 +3995,8 @@ function Addon:ShowToolsHubInFrame(options)
             })
             table.insert(latestRows, {
                 label = "Review inbox",
-                detail = tostring(#reviewRows) .. " follow-up row(s) for the latest raid memory.",
-                state = #reviewRows > 1 and "danger" or "expanded",
+                detail = "Open Review Hub for full follow-up rows.",
+                state = "expanded",
                 routeId = "tools.reviewhub",
                 params = summary.id and { sessionId = summary.id } or nil,
             })
@@ -3810,6 +4014,9 @@ function Addon:ShowToolsHubInFrame(options)
         })
 
         frame.scrollChild:SetHeight(math.max(1200, math.abs(y) + 80))
+        if self.RecordProfilerRouteTiming then
+            self:RecordProfilerRouteTiming("tools.home", profileNowMs() - renderStartedAt)
+        end
         return
     end
     local cards = {
@@ -4044,6 +4251,9 @@ function Addon:ShowToolsHubInFrame(options)
     end
     y = rowY
     frame.scrollChild:SetHeight(math.max(900, math.abs(y) + 80))
+    if self.RecordProfilerRouteTiming then
+        self:RecordProfilerRouteTiming("tools.home", profileNowMs() - renderStartedAt)
+    end
 end
 
 local function liveLocationText()
